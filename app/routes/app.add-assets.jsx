@@ -1,573 +1,1370 @@
-import React, { useState, useEffect, useRef } from "react";
-//import { useNavigate, useLocation, useRouteError } from "react-router";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useFetcher,
+  useLoaderData,
+  useNavigate,
+  useRouteError,
+  useSearchParams,
+} from "react-router";
 import { useAppBridge } from "@shopify/app-bridge-react";
-import { authenticate } from "../shopify.server";
 import { boundary } from "@shopify/shopify-app-react-router/server";
-import styles from "../components/app.add-assets.module.css";
+import { authenticate } from "../shopify.server";
 import prisma from "../db.server";
-import { useNavigate, useLocation, useRouteError, useFetcher, useSearchParams } from "react-router";
-import { buildAppUrl, navigateEmbedded, currentEmbeddedAction } from "../utils/embedded-navigation";
+import { buildAppUrl, currentEmbeddedAction } from "../utils/embedded-navigation";
+import styles from "../components/app.add-assets.module.css";
 
+const MAX_FILES = 20;
 
+const formatStoreDefaultSummary = (maxDownloads, expiryDays) => {
+  const dl = maxDownloads != null ? `${maxDownloads} downloads` : "Unlimited downloads";
+  const exp = expiryDays != null ? `expires in ${expiryDays} days` : "never expires";
+  return `Store default · ${dl}, ${exp}`;
+};
 
-export const action = async ({ request }) => {
-  try {
+const formatBytes = (bytes) => {
+  if (!bytes) return "0 B";
+  const k = 1024;
+  const sizes = ["B", "KB", "MB", "GB"];
+  const i = Math.min(sizes.length - 1, Math.floor(Math.log(bytes) / Math.log(k)));
+  return `${parseFloat((bytes / Math.pow(k, i)).toFixed(1))} ${sizes[i]}`;
+};
+
+const getFileBadge = (asset) => {
+  if (asset.kind === "link") return "LINK";
+  const parts = (asset.name || "").split(".");
+  return parts.length > 1 ? parts[parts.length - 1].toUpperCase().slice(0, 4) : "FILE";
+};
+
+const PASTEL_PALETTE = [
+  "#fde68a",
+  "#fbcfe8",
+  "#a7f3d0",
+  "#bae6fd",
+  "#c7d2fe",
+  "#ddd6fe",
+  "#e5e7eb",
+];
+
+const getPastelColor = (id) => {
+  const hash = (id || "").split("").reduce((acc, ch) => acc + ch.charCodeAt(0), 0);
+  return PASTEL_PALETTE[hash % PASTEL_PALETTE.length];
+};
+
+export const loader = async ({ request }) => {
   const { admin, session } = await authenticate.admin(request);
   const shop = session.shop;
 
-  const formData = await request.formData();
-  console.log("formData entries:", Object.fromEntries(formData));
+  const [settings, graphqlResult] = await Promise.all([
+    prisma.shopSettings.findUnique({
+      where: { shop },
+      select: {
+        defaultMaxDownloads: true,
+        defaultExpiryDays: true,
+      },
+    }),
+    admin
+      .graphql(
+        `#graphql
+        query AddAssetProducts {
+          shop {
+            currencyCode
+          }
+          products(first: 30, sortKey: UPDATED_AT, reverse: true) {
+            edges {
+              node {
+                id
+                title
+                status
+                variantsCount {
+                  count
+                }
+                featuredImage {
+                  url
+                }
+                variants(first: 15) {
+                  edges {
+                    node {
+                      id
+                      title
+                      price
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }`,
+      )
+      .then((res) => res.json())
+      .catch((err) => {
+        console.error("Failed to fetch Shopify products for Add Asset:", err);
+        return null;
+      }),
+  ]);
 
-  // Extract the JSON metadata string and parse it
-  const assetsJson = formData.get("assets");
-  console.log("assetsJson:", assetsJson);
-  const assets = JSON.parse(assetsJson); // array of asset metadata
+  const currencyCode = graphqlResult?.data?.shop?.currencyCode || "USD";
+  const products =
+    graphqlResult?.data?.products?.edges?.map(({ node }) => ({
+      id: node.id,
+      title: node.title,
+      status: node.status,
+      imageUrl: node.featuredImage?.url || null,
+      variantCount: node.variantsCount?.count ?? node.variants.edges.length,
+      variants: node.variants.edges.map(({ node: v }) => ({
+        id: v.id,
+        title: v.title,
+        price: v.price,
+      })),
+    })) || [];
 
-  const accessLimitRaw = formData.get("accessLimit");
-  const accessLimit = accessLimitRaw ? parseInt(accessLimitRaw) : null;
-
-  // Create the group
-  const assetGroup = await prisma.assetGroup.create({
-    data: {
-      shop,
-      accessLimit,
+  return {
+    products,
+    currencyCode,
+    storeDefaults: {
+      maxDownloads: settings?.defaultMaxDownloads !== undefined ? settings.defaultMaxDownloads : 5,
+      expiryDays: settings?.defaultExpiryDays ?? null,
     },
-  });
+  };
+};
 
-  // Create each asset
-  for (let i = 0; i < assets.length; i++) {
-    const asset = assets[i];
+export const action = async ({ request }) => {
+  const { admin, session } = await authenticate.admin(request);
+  const shop = session.shop;
+  const formData = await request.formData();
+  const intent = formData.get("intent");
 
-    if (asset.type === "file") {
-      // Grab the actual file bytes from FormData using the index as key
-      const file = formData.get(`file-${i}`);
-      let fileData = null;
-      if (file && typeof file.arrayBuffer === "function") {
-        const arrayBuffer = await file.arrayBuffer();
-        fileData = Buffer.from(arrayBuffer);
+  if (intent === "create_product") {
+    const title = String(formData.get("title") || "").trim();
+    const priceRaw = String(formData.get("price") || "0").trim();
+    const price = /^\d+(\.\d{1,2})?$/.test(priceRaw) ? priceRaw : "0.00";
+    const status = formData.get("status") === "DRAFT" ? "DRAFT" : "ACTIVE";
+
+    if (!title) {
+      return { intent: "create_product", success: false, error: "Product name is required." };
+    }
+
+    try {
+      const createRes = await admin.graphql(
+        `#graphql
+        mutation CreateDigitalProductQuick($product: ProductCreateInput!) {
+          productCreate(product: $product) {
+            product {
+              id
+              title
+              status
+              variants(first: 1) {
+                edges {
+                  node {
+                    id
+                    title
+                    price
+                  }
+                }
+              }
+            }
+            userErrors {
+              field
+              message
+            }
+          }
+        }`,
+        {
+          variables: {
+            product: {
+              title,
+              status,
+              tags: ["digital"],
+            },
+          },
+        },
+      );
+
+      const createJson = await createRes.json();
+      const userErrors = createJson?.data?.productCreate?.userErrors || [];
+      if (createJson?.errors?.length || userErrors.length > 0) {
+        return {
+          intent: "create_product",
+          success: false,
+          error:
+            userErrors[0]?.message ||
+            createJson?.errors?.[0]?.message ||
+            "Failed to create product.",
+        };
       }
 
-      await prisma.asset.create({
-        data: {
-          groupId: assetGroup.id,
-          type: "file",
-          name: asset.name,
-          size: asset.size,
-          fileData,
+      const created = createJson.data.productCreate.product;
+      const defaultVariant = created.variants?.edges?.[0]?.node;
+
+      if (defaultVariant?.id) {
+        await admin.graphql(
+          `#graphql
+          mutation SetDigitalProductVariant($productId: ID!, $variants: [ProductVariantsBulkInput!]!) {
+            productVariantsBulkUpdate(productId: $productId, variants: $variants) {
+              userErrors {
+                field
+                message
+              }
+            }
+          }`,
+          {
+            variables: {
+              productId: created.id,
+              variants: [
+                {
+                  id: defaultVariant.id,
+                  price,
+                  inventoryItem: { requiresShipping: false },
+                },
+              ],
+            },
+          },
+        );
+      }
+
+      return {
+        intent: "create_product",
+        success: true,
+        product: {
+          id: created.id,
+          title: created.title,
+          status: created.status,
+          imageUrl: null,
+          variantCount: 1,
+          variants: defaultVariant
+            ? [{ id: defaultVariant.id, title: defaultVariant.title, price }]
+            : [],
         },
-      });
-    } else {
-      // Link type
-      await prisma.asset.create({
-        data: {
-          groupId: assetGroup.id,
-          type: "link",
-          url: asset.url,
-          linkName: asset.link_name || asset.linkName,
-          instructions: asset.instructions,
-        },
-      });
+      };
+    } catch (err) {
+      console.error("Create product error:", err);
+      return {
+        intent: "create_product",
+        success: false,
+        error: "Could not create product in Shopify.",
+      };
     }
   }
 
-  return { success: true, groupId: assetGroup.id };
+  if (intent === "save_assets") {
+    try {
+      const assetsMetadata = JSON.parse(String(formData.get("assets") || "[]"));
+      const linksRaw = JSON.parse(String(formData.get("links") || "[]"));
+      const accessMode = formData.get("accessMode") === "custom" ? "custom" : "default";
+      const customMaxRaw = String(formData.get("maxDownloads") || "").trim();
+      const customExpiryRaw = String(formData.get("expiryDays") || "").trim();
+
+      if (!Array.isArray(assetsMetadata) || assetsMetadata.length === 0) {
+        return { intent: "save_assets", success: false, error: "Please add at least one file or link." };
+      }
+
+      const settings = await prisma.shopSettings.findUnique({ where: { shop } });
+      const defaultMax = settings?.defaultMaxDownloads !== undefined ? settings.defaultMaxDownloads : 5;
+      const defaultExpiry = settings?.defaultExpiryDays ?? null;
+
+      const parsedMax =
+        accessMode === "default"
+          ? defaultMax
+          : customMaxRaw === ""
+            ? null
+            : Math.max(1, parseInt(customMaxRaw, 10) || 1);
+
+      const parsedExpiry =
+        accessMode === "default"
+          ? defaultExpiry
+          : customExpiryRaw === ""
+            ? null
+            : Math.max(1, parseInt(customExpiryRaw, 10) || 1);
+
+      // Deduplicate product/variant links
+      const seenLinks = new Set();
+      const uniqueLinks = [];
+      for (const link of Array.isArray(linksRaw) ? linksRaw : []) {
+        if (!link?.productId) continue;
+        const key = `${link.productId}::${link.variantId || ""}`;
+        if (seenLinks.has(key)) continue;
+        seenLinks.add(key);
+        uniqueLinks.push({
+          productId: String(link.productId),
+          variantId: link.variantId ? String(link.variantId) : null,
+          productTitle: link.productTitle ? String(link.productTitle) : null,
+          variantTitle: link.variantTitle ? String(link.variantTitle) : null,
+        });
+      }
+
+      // Read file buffers before starting DB transaction
+      const preparedAssets = [];
+      for (let i = 0; i < assetsMetadata.length; i++) {
+        const meta = assetsMetadata[i];
+        if (meta.kind === "file") {
+          const uploadedFile = formData.get(`file-${i}`);
+          let fileData = null;
+          if (uploadedFile && typeof uploadedFile.arrayBuffer === "function") {
+            const arrayBuffer = await uploadedFile.arrayBuffer();
+            // eslint-disable-next-line no-undef
+            fileData = Buffer.from(arrayBuffer);
+          }
+          preparedAssets.push({
+            shop,
+            type: "file",
+            name: String(meta.name || "Untitled file"),
+            fileName: String(meta.name || "Untitled file"),
+            size: Number(meta.size) || (fileData ? fileData.length : 0),
+            mimeType: meta.mimeType ? String(meta.mimeType) : null,
+            fileData,
+            accessMode,
+            maxDownloads: parsedMax,
+            expiryDays: parsedExpiry,
+          });
+        } else {
+          preparedAssets.push({
+            shop,
+            type: "link",
+            name: String(meta.name || meta.url || "External link"),
+            url: String(meta.url || ""),
+            linkName: String(meta.name || meta.url || "External link"),
+            instructions: meta.instructions ? String(meta.instructions) : null,
+            accessMode,
+            maxDownloads: parsedMax,
+            expiryDays: parsedExpiry,
+          });
+        }
+      }
+
+      const createdAssets = [];
+      for (const assetInput of preparedAssets) {
+        const created = await prisma.asset.create({
+          data: {
+            ...assetInput,
+            ...(uniqueLinks.length > 0
+              ? {
+                  productLinks: {
+                    create: uniqueLinks.map((lnk) => ({
+                      shop,
+                      productId: lnk.productId,
+                      variantId: lnk.variantId,
+                      productTitle: lnk.productTitle,
+                      variantTitle: lnk.variantTitle,
+                    })),
+                  },
+                }
+              : {}),
+          },
+          select: { id: true },
+        });
+        createdAssets.push(created.id);
+      }
+
+      return {
+        intent: "save_assets",
+        success: true,
+        count: createdAssets.length,
+        firstAssetName: preparedAssets[0]?.name || "Asset",
+        isLive: uniqueLinks.length > 0,
+      };
     } catch (err) {
-    console.error("ACTION ERROR:", err);
-    throw err;
+      console.error("Save assets error:", err);
+      return { intent: "save_assets", success: false, error: "Failed to save assets." };
+    }
   }
+
+  return { success: false, error: "Unknown action" };
 };
 
-
-
-
-// 1. Authentication Loader (Embedded Shopify Admin Route)
-export const loader = async ({ request }) => {
-  await authenticate.admin(request);
-  return null;
-};
-
-export const headers = (headersArgs) => {
-  return boundary.headers(headersArgs);
-};
-
-// 2. SVG Icon Components
 const BackIcon = () => (
-  <svg
-    width="18"
-    height="18"
-    viewBox="0 0 24 24"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth="2.2"
-    strokeLinecap="round"
-    strokeLinejoin="round"
-    className={styles.backIcon}
-  >
-    <line x1="19" y1="12" x2="5" y2="12" />
-    <polyline points="12 19 5 12 12 5" />
+  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <polyline points="15 18 9 12 15 6" />
   </svg>
 );
 
-const PlusIcon = () => (
-  <svg
-    width="14"
-    height="14"
-    viewBox="0 0 24 24"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth="2.5"
-    strokeLinecap="round"
-    strokeLinejoin="round"
-    className={styles.buttonIcon}
-  >
-    <line x1="12" y1="5" x2="12" y2="19" />
-    <line x1="5" y1="12" x2="19" y2="12" />
-  </svg>
-);
-
-const XIcon = () => (
-  <svg
-    width="14"
-    height="14"
-    viewBox="0 0 24 24"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth="2"
-    strokeLinecap="round"
-    strokeLinejoin="round"
-  >
-    <line x1="18" y1="6" x2="6" y2="18" />
-    <line x1="6" y1="6" x2="18" y2="18" />
+const UploadIcon = () => (
+  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+    <polyline points="17 8 12 3 7 8" />
+    <line x1="12" y1="3" x2="12" y2="15" />
   </svg>
 );
 
 const CheckIcon = () => (
-  <svg
-    width="10"
-    height="10"
-    viewBox="0 0 24 24"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth="3"
-    strokeLinecap="round"
-    strokeLinejoin="round"
-    className={styles.checkIcon}
-  >
+  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     <polyline points="20 6 9 17 4 12" />
   </svg>
 );
 
-// 3. Helper Functions
-const getExtension = (filename) => {
-  if (!filename) return "";
-  const parts = filename.split(".");
-  return parts.length > 1 ? parts[parts.length - 1].toUpperCase() : "";
-};
+const SearchIcon = () => (
+  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <circle cx="11" cy="11" r="8" />
+    <line x1="21" y1="21" x2="16.65" y2="16.65" />
+  </svg>
+);
 
-const getIconDetails = (asset) => {
-  if (asset.type === "link") {
-    return {
-      className: styles.iconLink,
-      text: "LINK",
-    };
-  }
-  const ext = getExtension(asset.name);
-  switch (ext) {
-    case "PDF":
-      return { className: styles.iconPDF, text: "PDF" };
-    case "MP4":
-      return { className: styles.iconMP4, text: "MP4" };
-    case "ZIP":
-      return { className: styles.iconZIP, text: "ZIP" };
-    case "MP3":
-      return { className: styles.iconMP3, text: "MP3" };
-    case "EPUB":
-      return { className: styles.iconEPUB, text: "EPUB" };
-    default:
-      return { className: styles.iconDefault, text: ext || "FILE" };
-  }
-};
+const TagIcon = () => (
+  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z" />
+    <line x1="7" y1="7" x2="7.01" y2="7" />
+  </svg>
+);
 
-const formatBytes = (bytes) => {
-  if (bytes === 0 || !bytes) return "0 Bytes";
-  if (typeof bytes === "string") return bytes;
-  const k = 1024;
-  const sizes = ["Bytes", "KB", "MB", "GB"];
-  const i = Math.floor(Math.log(bytes) / Math.log(k));
-  return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + " " + sizes[i];
-};
-
-const isSameAsset = (a, b) => {
-  if (!a || !b) return a === b;
-  if (a.type !== b.type) return false;
-  if (a.type === "file") {
-    return a.name === b.name && a.size === b.size;
-  } else {
-    return a.url === b.url && a.link_name === b.link_name;
-  }
-};
-
-// 4. Page Component
 export default function AddAssets() {
   const shopify = useAppBridge();
   const navigate = useNavigate();
-  const location = useLocation();
-  const fetcher = useFetcher();
-  const [searchParams] = useSearchParams(); 
+  const [searchParams] = useSearchParams();
+  const { products: initialProducts, currencyCode, storeDefaults } = useLoaderData();
 
+  const saveFetcher = useFetcher();
+  const createProductFetcher = useFetcher();
   const fileInputRef = useRef(null);
-  const processedKeyRef = useRef(null);
 
-  // State management
-  const [assets, setAssets] = useState([]);
-  const [accessLimit, setAccessLimit] = useState("");
+  const [activeStep, setActiveStep] = useState(1);
+  const [completedSteps, setCompletedSteps] = useState({ 1: false, 2: false });
 
-  // Sync state with location state safely
-  useEffect(() => {
-    // Avoid reprocessing the same location instance
-    if (location.key === processedKeyRef.current) return;
-    processedKeyRef.current = location.key;
+  // Step 1: Files & Links
+  const [sourceTab, setSourceTab] = useState("files");
+  const [isDragging, setIsDragging] = useState(false);
+  const [stagedAssets, setStagedAssets] = useState([]);
+  const [linkUrl, setLinkUrl] = useState("");
+  const [linkName, setLinkName] = useState("");
+  const [linkInstructions, setLinkInstructions] = useState("");
 
-    const stateAssets = location.state?.assets || [];
-    const incomingAsset = location.state?.asset;
+  // Step 2: Products & Variants
+  const [productList, setProductList] = useState(initialProducts);
+  const [productSearch, setProductSearch] = useState("");
+  // Map of productId -> { wholeProduct: boolean, variantIds: string[] }
+  const [selections, setSelections] = useState({});
+  const [expandedVariantProductId, setExpandedVariantProductId] = useState(null);
 
-    setAssets((prev) => {
-      let base = prev.length > 0 ? prev : stateAssets;
+  // New Digital Product Modal
+  const [isProductModalOpen, setIsProductModalOpen] = useState(false);
+  const [newProductTitle, setNewProductTitle] = useState("");
+  const [newProductPrice, setNewProductPrice] = useState("19.00");
+  const [newProductStatus, setNewProductStatus] = useState("ACTIVE");
+  const [modalError, setModalError] = useState("");
 
-      if (incomingAsset) {
-        const exists = base.some((a) => isSameAsset(a, incomingAsset));
-        if (!exists) {
-          return [...base, incomingAsset];
-        }
-      }
-      return base;
-    });
-  }, [location]);
+  // Step 3: Access Control
+  const [accessMode, setAccessMode] = useState("default");
+  const [customMaxDownloads, setCustomMaxDownloads] = useState(
+    storeDefaults.maxDownloads != null ? String(storeDefaults.maxDownloads) : "",
+  );
+  const [customExpiryDays, setCustomExpiryDays] = useState(
+    storeDefaults.expiryDays != null ? String(storeDefaults.expiryDays) : "",
+  );
 
-  const handleAvatarClick = () => {
-    try {
-      shopify.toast.show("User avatar profile clicked!");
-    } catch (e) {
-      console.log("Avatar profile clicked (App Bridge not initialized outside admin frame)");
-    }
-  };
+  const isSaving = saveFetcher.state !== "idle";
+  const isCreatingProduct = createProductFetcher.state !== "idle";
 
-  const handleCancel = () => {
-    navigateEmbedded("/app", searchParams);
-  };
-
-  /*const handleSave = (e) => {
-    e.preventDefault();
-    console.log("Saving Assets & Access Limit:", {
-      assets,
-      accessLimit: accessLimit || "Unlimited",
-    });
-    try {
-      shopify.toast.show("Assets details logged successfully!");
-    } catch (err) {
-      console.log("Toast failed - Data logged.");
-    }
-  };*/
-
-
-
-
-  // const handleSave = async (e) => {
-  // e.preventDefault();
-
-  // const formData = new FormData();
-
-  // // Append the assets metadata as JSON
-  // const assetsMetadata = assets.map((asset, index) => {
-  //   if (asset.type === "file") {
-  //     return {
-  //       type: asset.type,
-  //       name: asset.name,
-  //       size: asset.size,
-  //     };
-  //   } else {
-  //     return {
-  //       type: asset.type,
-  //       url: asset.url,
-  //       link_name: asset.link_name,
-  //       instructions: asset.instructions,
-  //     };
-  //   }
-  // });
-  // formData.append("assets", JSON.stringify(assetsMetadata));
-
-  // // Append the actual file blobs with keys matching the index
-  // assets.forEach((asset, index) => {
-  //   if (asset.type === "file" && asset.fileObject) {
-  //     formData.append(`file-${index}`, asset.fileObject);
-  //   }
-  // });
-
-  // // Append access limit
-  // formData.append("accessLimit", accessLimit);
-
-  // // Submit to the action (same route)
-  // try {
-  //   const response = await fetch("/app/add-assets", {
-  //     method: "POST",
-  //     body: formData,
-  //   });
-
-  //   if (response.ok) {
-  //     const data = await response.json();
-  //     shopify.toast.show("Assets saved successfully!");
-  //     navigate("/app/asset-saved", { state: { groupId: data.groupId } });
-  //   } else {
-  //     shopify.toast.show("Failed to save assets. Please try again.");
-  //   }
-  // } catch (err) {
-  //   console.error("Save failed:", err);
-  //   shopify.toast.show("Something went wrong.");
-  // }
-//};
-
-
-
-
-
-// Replace handleSave with this
-const handleSave = async (e) => {
-  e.preventDefault();
-
-  const formData = new FormData();
-
-  const assetsMetadata = assets.map((asset) => {
-    if (asset.type === "file") {
-      return { type: asset.type, name: asset.name, size: asset.size };
-    } else {
-      return { type: asset.type, url: asset.url, link_name: asset.link_name, instructions: asset.instructions };
-    }
-  });
-
-  formData.append("assets", JSON.stringify(assetsMetadata));
-  assets.forEach((asset, index) => {
-    if (asset.type === "file" && asset.fileObject) {
-      formData.append(`file-${index}`, asset.fileObject);
-    }
-  });
-  formData.append("accessLimit", accessLimit);
-
-  fetcher.submit(formData, {
-    method: "POST",
-    encType: "multipart/form-data",
-    action: currentEmbeddedAction("/app/add-assets", searchParams),
-  });
-};
-
-// Handle navigation after save
-// useEffect(() => {
-//   if (fetcher.data?.success) {
-//     shopify.toast.show("Assets saved successfully!");
-//     navigate("/app/asset-saved", { state: { groupId: fetcher.data.groupId } });
-//   }
-// }, [fetcher.data]);
-
-// useEffect(() => {
-//   if (fetcher.data?.success) {
-//     shopify.toast.show("Assets saved successfully!");
-//     navigate(`/app/asset-saved?groupId=${fetcher.data.groupId}`, {
-//       state: { groupId: fetcher.data.groupId },
-//     });
-//   }
-// }, [fetcher.data]);
-
-  useEffect(() => {
-  if (fetcher.data?.success) {
-    shopify.toast.show("Assets saved successfully!");
-    navigateEmbedded("/app/asset-saved", searchParams, { groupId: fetcher.data.groupId });
-  }
-}, [fetcher.data, searchParams, shopify]);
-
-
-
-
-  const handleRemoveAsset = (indexToRemove) => {
-    setAssets((prev) => prev.filter((_, idx) => idx !== indexToRemove));
-  };
-
-  const handleAddFileClick = () => {
-    if (fileInputRef.current) {
-      fileInputRef.current.click();
-    }
-  };
-
-  const handleFileChange = (e) => {
-    const files = e.target.files;
-    if (files && files.length > 0) {
-
-
-      const file = files[0];
-    
-    // 5MB limit check
-    if (file.size > 5 * 1024 * 1024) {
+  const showToast = useCallback(
+    (msg) => {
       try {
-        shopify.toast.show("File size exceeds 5MB limit. Please choose a smaller file.");
-      } catch (err) {
-        alert("File size exceeds 5MB limit. Please choose a smaller file.");
+        shopify.toast.show(msg);
+      } catch {
+        // ignore outside admin iframe
       }
-      e.target.value = "";
+    },
+    [shopify],
+  );
+
+  // Handle New Product creation response
+  useEffect(() => {
+    const res = createProductFetcher.data;
+    if (!res || res.intent !== "create_product") return;
+
+    if (res.success && res.product) {
+      setProductList((prev) => {
+        if (prev.some((p) => p.id === res.product.id)) return prev;
+        return [res.product, ...prev];
+      });
+      setSelections((prev) => ({
+        ...prev,
+        [res.product.id]: { wholeProduct: true, variantIds: [] },
+      }));
+      setIsProductModalOpen(false);
+      setNewProductTitle("");
+      setNewProductPrice("19.00");
+      setNewProductStatus("ACTIVE");
+      setModalError("");
+      showToast(`Created "${res.product.title}"`);
+    } else if (res.error) {
+      setModalError(res.error);
+    }
+  }, [createProductFetcher.data, showToast]);
+
+  // Handle Save Assets response
+  useEffect(() => {
+    const res = saveFetcher.data;
+    if (!res || res.intent !== "save_assets") return;
+
+    if (res.success) {
+      showToast(res.count > 1 ? `${res.count} assets saved!` : "Asset saved!");
+      navigate(
+        buildAppUrl("/app/dashboard", searchParams, {
+          saved: res.firstAssetName || "",
+          savedCount: res.count || 1,
+          savedLive: res.isLive ? "1" : "0",
+        }),
+      );
+    } else if (res.error) {
+      showToast(res.error);
+    }
+  }, [saveFetcher.data, navigate, searchParams, showToast]);
+
+  const addFilesToStage = (fileList) => {
+    const incoming = Array.from(fileList || []);
+    if (incoming.length === 0) return;
+
+    setStagedAssets((prev) => {
+      const existingFileCount = prev.filter((a) => a.kind === "file").length;
+      const availableSlots = Math.max(0, MAX_FILES - existingFileCount);
+      if (availableSlots === 0) {
+        showToast(`Maximum ${MAX_FILES} files can be uploaded at once.`);
+        return prev;
+      }
+
+      const toAdd = incoming.slice(0, availableSlots).map((file) => ({
+        id: `${file.name}-${file.size}-${Date.now()}-${Math.random()}`,
+        kind: "file",
+        name: file.name,
+        size: file.size,
+        mimeType: file.type || "application/octet-stream",
+        fileObject: file,
+      }));
+
+      if (incoming.length > availableSlots) {
+        showToast(`Only added ${availableSlots} file(s) (limit ${MAX_FILES}).`);
+      }
+
+      return [...prev, ...toAdd];
+    });
+  };
+
+  const handleAddLinkItem = () => {
+    const trimmedUrl = linkUrl.trim();
+    if (!trimmedUrl) return false;
+    const displayName = linkName.trim() || trimmedUrl;
+
+    setStagedAssets((prev) => [
+      ...prev,
+      {
+        id: `link-${Date.now()}-${Math.random()}`,
+        kind: "link",
+        name: displayName,
+        url: trimmedUrl,
+        instructions: linkInstructions.trim(),
+      },
+    ]);
+    setLinkUrl("");
+    setLinkName("");
+    setLinkInstructions("");
+    return true;
+  };
+
+  const handleRemoveStaged = (id) => {
+    setStagedAssets((prev) => prev.filter((item) => item.id !== id));
+  };
+
+  const handleStep1Continue = () => {
+    if (sourceTab === "link" && linkUrl.trim()) {
+      handleAddLinkItem();
+    } else if (stagedAssets.length === 0) {
       return;
     }
-      navigate(buildAppUrl("/app/add-assets", searchParams), {
-        state: {
-          assets: assets,
-          asset: {
-            type: "file",
-            name: file.name,
-            size: file.size,
-            fileObject: file,
-          },
-        },
-      });
-      e.target.value = "";
-    }
+    setCompletedSteps((prev) => ({ ...prev, 1: true }));
+    setActiveStep(2);
   };
 
-  const handleAddLinkClick = () => {
-    navigate(buildAppUrl("/app/add-link", searchParams), {
-      state: { assets },
+  const toggleWholeProduct = (product) => {
+    setSelections((prev) => {
+      const current = prev[product.id];
+      const isSelected = Boolean(
+        current && (current.wholeProduct || current.variantIds.length > 0),
+      );
+      if (isSelected) {
+        const next = { ...prev };
+        delete next[product.id];
+        return next;
+      }
+      return {
+        ...prev,
+        [product.id]: { wholeProduct: true, variantIds: [] },
+      };
     });
   };
+
+  const toggleVariant = (product, variantId) => {
+    setSelections((prev) => {
+      const current = prev[product.id];
+      let nextIds = [];
+
+      if (current?.wholeProduct) {
+        // Switching from "all variants" to specific selection: uncheck the clicked one
+        nextIds = product.variants.map((v) => v.id).filter((id) => id !== variantId);
+      } else {
+        const existing = current?.variantIds || [];
+        nextIds = existing.includes(variantId)
+          ? existing.filter((id) => id !== variantId)
+          : [...existing, variantId];
+      }
+
+      if (nextIds.length === 0) {
+        const next = { ...prev };
+        delete next[product.id];
+        return next;
+      }
+
+      if (nextIds.length === product.variants.length) {
+        return {
+          ...prev,
+          [product.id]: { wholeProduct: true, variantIds: [] },
+        };
+      }
+
+      return {
+        ...prev,
+        [product.id]: { wholeProduct: false, variantIds: nextIds },
+      };
+    });
+  };
+
+  const filteredProducts = useMemo(() => {
+    const q = productSearch.trim().toLowerCase();
+    if (!q) return productList;
+    return productList.filter((p) => p.title.toLowerCase().includes(q));
+  }, [productList, productSearch]);
+
+  const selectedLinksPayload = useMemo(() => {
+    const list = [];
+    for (const product of productList) {
+      const sel = selections[product.id];
+      if (!sel) continue;
+      if (sel.wholeProduct) {
+        list.push({
+          productId: product.id,
+          productTitle: product.title,
+          variantId: null,
+          variantTitle: null,
+        });
+      } else {
+        for (const vId of sel.variantIds) {
+          const v = product.variants.find((item) => item.id === vId);
+          list.push({
+            productId: product.id,
+            productTitle: product.title,
+            variantId: vId,
+            variantTitle: v?.title || null,
+          });
+        }
+      }
+    }
+    return list;
+  }, [productList, selections]);
+
+  const selectedProductsCount = Object.keys(selections).length;
+
+  const step1Summary = useMemo(() => {
+    if (stagedAssets.length === 0) return "No files or links added";
+    return stagedAssets.map((a) => a.name).join(", ");
+  }, [stagedAssets]);
+
+  const step2Summary = useMemo(() => {
+    if (selectedProductsCount === 0) return "No products linked";
+    const names = [];
+    for (const product of productList) {
+      const sel = selections[product.id];
+      if (!sel) continue;
+      if (sel.wholeProduct) {
+        names.push(product.title);
+      } else {
+        names.push(`${product.title} (${sel.variantIds.length} variants)`);
+      }
+    }
+    return names.join(", ");
+  }, [productList, selections, selectedProductsCount]);
+
+  const handleStep2Continue = () => {
+    setCompletedSteps((prev) => ({ ...prev, 2: true }));
+    setActiveStep(3);
+  };
+
+  const handleCreateProductSubmit = (e) => {
+    e.preventDefault();
+    setModalError("");
+    createProductFetcher.submit(
+      {
+        intent: "create_product",
+        title: newProductTitle,
+        price: newProductPrice,
+        status: newProductStatus,
+      },
+      {
+        method: "POST",
+        action: currentEmbeddedAction("/app/add-assets", searchParams),
+      },
+    );
+  };
+
+  const handleSaveAssets = () => {
+    if (stagedAssets.length === 0) {
+      setActiveStep(1);
+      return;
+    }
+
+    const formData = new FormData();
+    formData.append("intent", "save_assets");
+    formData.append(
+      "assets",
+      JSON.stringify(
+        stagedAssets.map((a) =>
+          a.kind === "file"
+            ? { kind: "file", name: a.name, size: a.size, mimeType: a.mimeType }
+            : { kind: "link", name: a.name, url: a.url, instructions: a.instructions },
+        ),
+      ),
+    );
+    stagedAssets.forEach((a, idx) => {
+      if (a.kind === "file" && a.fileObject) {
+        formData.append(`file-${idx}`, a.fileObject);
+      }
+    });
+    formData.append("links", JSON.stringify(selectedLinksPayload));
+    formData.append("accessMode", accessMode);
+    formData.append("maxDownloads", customMaxDownloads);
+    formData.append("expiryDays", customExpiryDays);
+
+    saveFetcher.submit(formData, {
+      method: "POST",
+      encType: "multipart/form-data",
+      action: currentEmbeddedAction("/app/add-assets", searchParams),
+    });
+  };
+
+  const canContinueStep1 =
+    stagedAssets.length > 0 || (sourceTab === "link" && linkUrl.trim().length > 0);
+
+  const storeDefaultLabel = formatStoreDefaultSummary(
+    storeDefaults.maxDownloads,
+    storeDefaults.expiryDays,
+  );
+
+  const currencyPrefix = currencyCode === "USD" ? "$" : `${currencyCode} `;
 
   return (
     <div className={styles.pageContainer}>
-      <main className={styles.mainContent}>
-        {/* Page Title & Back Button */}
-        <div className={styles.pageHeader}>
+      <div className={styles.wrapper}>
+        <header className={styles.topHeader}>
           <button
             type="button"
             className={styles.backButton}
-            onClick={handleCancel}
+            onClick={() => navigate(buildAppUrl("/app/dashboard", searchParams))}
             aria-label="Back to dashboard"
           >
             <BackIcon />
           </button>
-          <h2 className={styles.pageTitle}>Add assets</h2>
-        </div>
+          <h1 className={styles.pageTitle}>Add asset</h1>
+        </header>
 
-        {/* Content Card */}
-        <div className={styles.card}>
-          <form onSubmit={handleSave}>
-            <div className={styles.cardBody}>
-              {/* Assets Section */}
-              <div>
-                <h3 className={styles.assetListTitle}>Asset ({assets.length})</h3>
-                <div className={styles.assetList}>
-                  {assets.map((asset, index) => {
-                    const details = getIconDetails(asset);
-                    return (
-                      <div key={index} className={styles.assetRow}>
-                        {/* Type Badge */}
-                        <div className={`${styles.assetIconContainer} ${details.className}`}>
-                          {details.text}
+        <div className={styles.stepsStack}>
+          {/* STEP 1 */}
+          {activeStep === 1 ? (
+            <section className={`${styles.stepCard} ${styles.stepCardActive}`}>
+              <div className={styles.stepHeaderRow}>
+                <span className={`${styles.stepNumber} ${styles.stepNumberActive}`}>1</span>
+                <div className={styles.stepHeaderText}>
+                  <h2 className={styles.stepTitle}>Add files or a link</h2>
+                  <p className={styles.stepSubtitle}>Upload files or paste a link</p>
+                </div>
+              </div>
+
+              <div className={styles.segmentedControl} role="tablist">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={sourceTab === "files"}
+                  className={`${styles.segmentBtn} ${
+                    sourceTab === "files" ? styles.segmentBtnActive : ""
+                  }`}
+                  onClick={() => setSourceTab("files")}
+                >
+                  Files
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={sourceTab === "link"}
+                  className={`${styles.segmentBtn} ${
+                    sourceTab === "link" ? styles.segmentBtnActive : ""
+                  }`}
+                  onClick={() => setSourceTab("link")}
+                >
+                  Link
+                </button>
+              </div>
+
+              {sourceTab === "files" ? (
+                <div
+                  className={`${styles.dropzone} ${isDragging ? styles.dropzoneDragging : ""}`}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setIsDragging(true);
+                  }}
+                  onDragLeave={() => setIsDragging(false)}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setIsDragging(false);
+                    addFilesToStage(e.dataTransfer.files);
+                  }}
+                >
+                  <div className={styles.dropzoneLeft}>
+                    <div className={styles.dropzoneIconBox}>
+                      <UploadIcon />
+                    </div>
+                    <div>
+                      <p className={styles.dropzoneTitle}>Drop files or browse</p>
+                      <p className={styles.dropzoneSubtitle}>Up to 20 files, 2 GB each</p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className={styles.browseBtn}
+                    onClick={() => fileInputRef.current?.click()}
+                  >
+                    Browse
+                  </button>
+                </div>
+              ) : (
+                <div className={styles.linkForm}>
+                  <div className={styles.linkGrid}>
+                    <div className={styles.fieldGroup}>
+                      <label htmlFor="link-url" className={styles.fieldLabel}>
+                        URL
+                      </label>
+                      <input
+                        id="link-url"
+                        type="url"
+                        className={styles.input}
+                        placeholder="https://notion.so/your-page"
+                        value={linkUrl}
+                        onChange={(e) => setLinkUrl(e.target.value)}
+                      />
+                    </div>
+                    <div className={styles.fieldGroup}>
+                      <label htmlFor="link-name" className={styles.fieldLabel}>
+                        Link name
+                      </label>
+                      <input
+                        id="link-name"
+                        type="text"
+                        className={styles.input}
+                        placeholder="e.g. Focus Course"
+                        value={linkName}
+                        onChange={(e) => setLinkName(e.target.value)}
+                      />
+                    </div>
+                  </div>
+                  <div className={styles.linkActionsRow}>
+                    <input
+                      type="text"
+                      className={styles.input}
+                      placeholder="Optional buyer instructions (e.g. Sign in with checkout email)"
+                      value={linkInstructions}
+                      onChange={(e) => setLinkInstructions(e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      className={styles.browseBtn}
+                      onClick={handleAddLinkItem}
+                      disabled={!linkUrl.trim()}
+                    >
+                      + Add link
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {stagedAssets.length > 0 && (
+                <div className={styles.stagedList}>
+                  {stagedAssets.map((item) => (
+                    <div key={item.id} className={styles.stagedRow}>
+                      <div className={styles.stagedLeft}>
+                        <span className={styles.stagedBadge}>{getFileBadge(item)}</span>
+                        <div className={styles.stagedInfo}>
+                          <span className={styles.stagedName}>{item.name}</span>
+                          <span className={styles.stagedMeta}>
+                            {item.kind === "file" ? formatBytes(item.size) : item.url}
+                          </span>
                         </div>
-
-                        {/* Name and Meta details */}
-                        <div className={styles.assetInfo}>
-                          <h4 className={styles.assetName}>
-                            {asset.type === "file" ? asset.name : asset.link_name}
-                          </h4>
-                          <div className={styles.assetMeta}>
-                            {asset.type === "file" ? (
-                              <>
-                                <span>{formatBytes(asset.size)}</span>
-                                <span className={styles.uploadedBadge}>
-                                  <CheckIcon /> Uploaded
-                                </span>
-                              </>
-                            ) : (
-                              <span>{asset.url}</span>
-                            )}
-                          </div>
-                        </div>
-
-                        {/* Remove Action Button */}
-                        <button
-                          type="button"
-                          className={styles.removeButton}
-                          onClick={() => handleRemoveAsset(index)}
-                          aria-label={`Remove asset ${asset.type === "file" ? asset.name : asset.link_name}`}
-                        >
-                          <XIcon />
-                        </button>
                       </div>
-                    );
-                  })}
+                      <button
+                        type="button"
+                        className={styles.removeBtn}
+                        onClick={() => handleRemoveStaged(item.id)}
+                        aria-label={`Remove ${item.name}`}
+                      >
+                        ×
+                      </button>
+                    </div>
+                  ))}
                 </div>
-              </div>
+              )}
 
-              {/* Add buttons */}
-              <div className={styles.actionsRow}>
+              <div className={styles.stepFooterRight}>
                 <button
                   type="button"
-                  className={styles.outlinedButton}
-                  onClick={handleAddFileClick}
+                  className={styles.primaryButton}
+                  disabled={!canContinueStep1}
+                  onClick={handleStep1Continue}
                 >
-                  <PlusIcon /> Add File
-                </button>
-                <button
-                  type="button"
-                  className={styles.outlinedButton}
-                  onClick={handleAddLinkClick}
-                >
-                  <PlusIcon /> Add Link
+                  Continue
                 </button>
               </div>
-
-              {/* Access Limit Section */}
-              <div className={styles.accessLimitSection}>
-                <div className={styles.accessLimitHeader}>
-                  <label htmlFor="access-limit" className={styles.accessLimitLabel}>
-                    Access Limit
-                  </label>
-                  <span className={styles.accessLimitSubtitle}>
-                    Set how many times user can download or access a asset
-                  </span>
+            </section>
+          ) : (
+            <section className={styles.stepCardCollapsed}>
+              <div className={styles.collapsedLeft}>
+                <span className={`${styles.stepNumber} ${styles.stepNumberDone}`}>
+                  <CheckIcon />
+                </span>
+                <div className={styles.stepHeaderText}>
+                  <h2 className={styles.stepTitle}>Add files or a link</h2>
+                  <p className={styles.stepSubtitle}>{step1Summary}</p>
                 </div>
-                <input
-                  id="access-limit"
-                  type="text"
-                  className={styles.accessLimitInput}
-                  placeholder="Unlimited"
-                  value={accessLimit}
-                  onChange={(e) => setAccessLimit(e.target.value)}
-                />
               </div>
-            </div>
-
-            {/* Footer Buttons */}
-            <div className={styles.cardFooter}>
               <button
                 type="button"
-                className={styles.cancelButton}
-                onClick={handleCancel}
+                className={styles.editLinkBtn}
+                onClick={() => setActiveStep(1)}
               >
-                Cancel
+                Edit
               </button>
+            </section>
+          )}
+
+          {/* STEP 2 */}
+          {activeStep === 2 ? (
+            <section className={`${styles.stepCard} ${styles.stepCardActive}`}>
+              <div className={styles.stepHeaderRow}>
+                <span className={`${styles.stepNumber} ${styles.stepNumberActive}`}>2</span>
+                <div className={styles.stepHeaderText}>
+                  <h2 className={styles.stepTitle}>Link to products</h2>
+                  <p className={styles.stepSubtitle}>{step1Summary}</p>
+                </div>
+              </div>
+
+              <div className={styles.productToolbar}>
+                <div className={styles.searchBox}>
+                  <span className={styles.searchIcon}>
+                    <SearchIcon />
+                  </span>
+                  <input
+                    type="text"
+                    className={styles.searchInput}
+                    placeholder="Search products"
+                    value={productSearch}
+                    onChange={(e) => setProductSearch(e.target.value)}
+                  />
+                </div>
+                <button
+                  type="button"
+                  className={styles.createProductBtn}
+                  onClick={() => {
+                    setModalError("");
+                    setIsProductModalOpen(true);
+                  }}
+                >
+                  + Create new digital product
+                </button>
+              </div>
+
+              <div className={styles.productListBox}>
+                {filteredProducts.length === 0 ? (
+                  <div className={styles.emptyProductList}>
+                    No products match &ldquo;{productSearch}&rdquo;.
+                  </div>
+                ) : (
+                  filteredProducts.map((product) => {
+                    const sel = selections[product.id];
+                    const isChecked = Boolean(
+                      sel && (sel.wholeProduct || sel.variantIds.length > 0),
+                    );
+                    const hasMultipleVariants = product.variants.length > 1;
+                    const isExpanded = expandedVariantProductId === product.id;
+
+                    return (
+                      <div key={product.id} className={styles.productItemWrapper}>
+                        <div className={styles.productRow}>
+                          <label className={styles.productRowSelect}>
+                            <input
+                              type="checkbox"
+                              className={styles.checkboxInput}
+                              checked={isChecked}
+                              onChange={() => toggleWholeProduct(product)}
+                            />
+                            <span
+                              className={`${styles.checkboxBox} ${
+                                isChecked ? styles.checkboxBoxChecked : ""
+                              }`}
+                            >
+                              {isChecked && <CheckIcon />}
+                            </span>
+                            {product.imageUrl ? (
+                              <img
+                                src={product.imageUrl}
+                                alt={product.title}
+                                className={styles.productThumbImg}
+                              />
+                            ) : (
+                              <span
+                                className={styles.productThumbFallback}
+                                style={{ backgroundColor: getPastelColor(product.id) }}
+                              />
+                            )}
+                            <span className={styles.productMetaCol}>
+                              <span className={styles.productTitle}>{product.title}</span>
+                              <span className={styles.productSubmeta}>
+                                {product.variantCount}{" "}
+                                {product.variantCount === 1 ? "variant" : "variants"}
+                                {product.status === "DRAFT" ? " · Draft" : ""}
+                                {product.status === "ARCHIVED" ? " · Archived" : ""}
+                              </span>
+                            </span>
+                          </label>
+
+                          {hasMultipleVariants && (
+                            <button
+                              type="button"
+                              className={styles.chooseVariantsBtn}
+                              onClick={() =>
+                                setExpandedVariantProductId((prev) =>
+                                  prev === product.id ? null : product.id,
+                                )
+                              }
+                            >
+                              {sel && !sel.wholeProduct && sel.variantIds.length > 0
+                                ? `${sel.variantIds.length} of ${product.variants.length} variants`
+                                : isExpanded
+                                  ? "Hide variants"
+                                  : "Choose variants"}
+                            </button>
+                          )}
+                        </div>
+
+                        {hasMultipleVariants && isExpanded && (
+                          <div className={styles.variantsDrawer}>
+                            {product.variants.map((variant) => {
+                              const variantChecked = Boolean(
+                                sel?.wholeProduct || sel?.variantIds?.includes(variant.id),
+                              );
+                              return (
+                                <label key={variant.id} className={styles.variantRow}>
+                                  <input
+                                    type="checkbox"
+                                    className={styles.checkboxInput}
+                                    checked={variantChecked}
+                                    onChange={() => toggleVariant(product, variant.id)}
+                                  />
+                                  <span
+                                    className={`${styles.checkboxBox} ${styles.checkboxSmall} ${
+                                      variantChecked ? styles.checkboxBoxChecked : ""
+                                    }`}
+                                  >
+                                    {variantChecked && <CheckIcon />}
+                                  </span>
+                                  <span className={styles.variantTitle}>{variant.title}</span>
+                                  <span className={styles.variantPrice}>
+                                    {currencyPrefix}
+                                    {variant.price}
+                                  </span>
+                                </label>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+
+              <div className={styles.stepFooterBetween}>
+                <span className={styles.selectionCount}>
+                  {selectedProductsCount}{" "}
+                  {selectedProductsCount === 1 ? "product" : "products"} selected
+                </span>
+                <button
+                  type="button"
+                  className={styles.primaryButton}
+                  onClick={handleStep2Continue}
+                >
+                  Continue
+                </button>
+              </div>
+            </section>
+          ) : completedSteps[2] ? (
+            <section className={styles.stepCardCollapsed}>
+              <div className={styles.collapsedLeft}>
+                <span className={`${styles.stepNumber} ${styles.stepNumberDone}`}>
+                  <CheckIcon />
+                </span>
+                <div className={styles.stepHeaderText}>
+                  <h2 className={styles.stepTitle}>Link to products</h2>
+                  <p className={styles.stepSubtitle}>{step2Summary}</p>
+                </div>
+              </div>
               <button
-                type="submit"
-                className={styles.saveButton}
+                type="button"
+                className={styles.editLinkBtn}
+                onClick={() => setActiveStep(2)}
               >
-                SAVE
+                Edit
+              </button>
+            </section>
+          ) : (
+            <section className={styles.stepCardCollapsed}>
+              <div className={styles.collapsedLeft}>
+                <span className={`${styles.stepNumber} ${styles.stepNumberIdle}`}>2</span>
+                <div className={styles.stepHeaderText}>
+                  <h2 className={styles.stepTitleMuted}>Link to products</h2>
+                  <p className={styles.stepSubtitle}>Choose which products unlock this asset</p>
+                </div>
+              </div>
+            </section>
+          )}
+
+          {/* STEP 3 */}
+          {activeStep === 3 ? (
+            <section className={`${styles.stepCard} ${styles.stepCardActive}`}>
+              <div className={styles.stepHeaderRow}>
+                <span className={`${styles.stepNumber} ${styles.stepNumberActive}`}>3</span>
+                <div className={styles.stepHeaderText}>
+                  <h2 className={styles.stepTitle}>Access</h2>
+                  <p className={styles.stepSubtitle}>{storeDefaultLabel}</p>
+                </div>
+              </div>
+
+              <div className={styles.segmentedControl} role="tablist">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={accessMode === "default"}
+                  className={`${styles.segmentBtn} ${
+                    accessMode === "default" ? styles.segmentBtnActive : ""
+                  }`}
+                  onClick={() => setAccessMode("default")}
+                >
+                  Store default
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={accessMode === "custom"}
+                  className={`${styles.segmentBtn} ${
+                    accessMode === "custom" ? styles.segmentBtnActive : ""
+                  }`}
+                  onClick={() => setAccessMode("custom")}
+                >
+                  Custom
+                </button>
+              </div>
+
+              {accessMode === "default" ? (
+                <div className={styles.accessGrid}>
+                  <div className={styles.accessReadonlyTile}>
+                    <span className={styles.accessTileLabel}>DOWNLOADS</span>
+                    <span className={styles.accessTileValue}>
+                      {storeDefaults.maxDownloads != null
+                        ? storeDefaults.maxDownloads
+                        : "Unlimited"}
+                    </span>
+                  </div>
+                  <div className={styles.accessReadonlyTile}>
+                    <span className={styles.accessTileLabel}>EXPIRES</span>
+                    <span className={styles.accessTileValue}>
+                      {storeDefaults.expiryDays != null
+                        ? `${storeDefaults.expiryDays} days`
+                        : "Never"}
+                    </span>
+                  </div>
+                </div>
+              ) : (
+                <div className={styles.accessGrid}>
+                  <div className={styles.accessInputTile}>
+                    <label htmlFor="custom-downloads" className={styles.accessTileLabel}>
+                      DOWNLOADS
+                    </label>
+                    <input
+                      id="custom-downloads"
+                      type="number"
+                      min="1"
+                      className={styles.accessTileInput}
+                      placeholder="Unlimited"
+                      value={customMaxDownloads}
+                      onChange={(e) => setCustomMaxDownloads(e.target.value)}
+                    />
+                  </div>
+                  <div className={styles.accessInputTile}>
+                    <label htmlFor="custom-expiry" className={styles.accessTileLabel}>
+                      EXPIRES (DAYS)
+                    </label>
+                    <input
+                      id="custom-expiry"
+                      type="number"
+                      min="1"
+                      className={styles.accessTileInput}
+                      placeholder="Never"
+                      value={customExpiryDays}
+                      onChange={(e) => setCustomExpiryDays(e.target.value)}
+                    />
+                  </div>
+                </div>
+              )}
+
+              <div className={styles.stepFooterRightGap}>
+                <button
+                  type="button"
+                  className={styles.cancelButton}
+                  onClick={() => navigate(buildAppUrl("/app/dashboard", searchParams))}
+                  disabled={isSaving}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className={styles.primaryButton}
+                  onClick={handleSaveAssets}
+                  disabled={isSaving}
+                >
+                  {isSaving ? "Saving..." : "Save asset"}
+                </button>
+              </div>
+            </section>
+          ) : (
+            <section className={styles.stepCardCollapsed}>
+              <div className={styles.collapsedLeft}>
+                <span className={`${styles.stepNumber} ${styles.stepNumberIdle}`}>3</span>
+                <div className={styles.stepHeaderText}>
+                  <h2 className={styles.stepTitleMuted}>Access</h2>
+                  <p className={styles.stepSubtitle}>{storeDefaultLabel}</p>
+                </div>
+              </div>
+            </section>
+          )}
+        </div>
+      </div>
+
+      {/* Hidden Multi-file Input */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        multiple
+        style={{ display: "none" }}
+        onChange={(e) => {
+          addFilesToStage(e.target.files);
+          e.target.value = "";
+        }}
+      />
+
+      {/* New Digital Product Modal */}
+      {isProductModalOpen && (
+        <div
+          className={styles.modalBackdrop}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="new-digital-product-title"
+        >
+          <div className={styles.modalCard}>
+            <div className={styles.modalHeader}>
+              <div className={styles.modalHeaderLeft}>
+                <span className={styles.modalIconBox}>
+                  <TagIcon />
+                </span>
+                <h2 id="new-digital-product-title" className={styles.modalTitle}>
+                  New digital product
+                </h2>
+              </div>
+              <button
+                type="button"
+                className={styles.modalCloseBtn}
+                onClick={() => setIsProductModalOpen(false)}
+                aria-label="Close modal"
+              >
+                ×
               </button>
             </div>
-          </form>
-        </div>
-      </main>
 
-      {/* Hidden File Input Explorer */}
-      <input
-        type="file"
-        ref={fileInputRef}
-        onChange={handleFileChange}
-        style={{ display: "none" }}
-        accept=".pdf,.mp4,.zip,.mp3,.epub"
-      />
+            <form onSubmit={handleCreateProductSubmit} className={styles.modalForm}>
+              <div className={styles.fieldGroup}>
+                <label htmlFor="new-product-name" className={styles.fieldLabel}>
+                  Product name
+                </label>
+                <input
+                  id="new-product-name"
+                  type="text"
+                  required
+                  className={styles.input}
+                  placeholder="e.g. Summer Planner"
+                  value={newProductTitle}
+                  onChange={(e) => setNewProductTitle(e.target.value)}
+                />
+              </div>
+
+              <div className={styles.modalTwoCol}>
+                <div className={styles.fieldGroup}>
+                  <label htmlFor="new-product-price" className={styles.fieldLabel}>
+                    Price
+                  </label>
+                  <div className={styles.priceInputWrap}>
+                    <span className={styles.pricePrefix}>{currencyPrefix}</span>
+                    <input
+                      id="new-product-price"
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      className={styles.priceInput}
+                      value={newProductPrice}
+                      onChange={(e) => setNewProductPrice(e.target.value)}
+                    />
+                  </div>
+                </div>
+                <div className={styles.fieldGroup}>
+                  <label htmlFor="new-product-status" className={styles.fieldLabel}>
+                    Status
+                  </label>
+                  <select
+                    id="new-product-status"
+                    className={styles.selectInput}
+                    value={newProductStatus}
+                    onChange={(e) => setNewProductStatus(e.target.value)}
+                  >
+                    <option value="ACTIVE">Active</option>
+                    <option value="DRAFT">Draft</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className={styles.modalInfoBox}>
+                Created in Shopify as a digital product. No shipping needed.
+              </div>
+
+              {modalError && <div className={styles.modalError}>{modalError}</div>}
+
+              <div className={styles.modalFooter}>
+                <button
+                  type="button"
+                  className={styles.cancelButton}
+                  onClick={() => setIsProductModalOpen(false)}
+                  disabled={isCreatingProduct}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className={styles.primaryButton}
+                  disabled={isCreatingProduct || !newProductTitle.trim()}
+                >
+                  {isCreatingProduct ? "Creating..." : "Create and select"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -575,3 +1372,7 @@ const handleSave = async (e) => {
 export function ErrorBoundary() {
   return boundary.error(useRouteError());
 }
+
+export const headers = (headersArgs) => {
+  return boundary.headers(headersArgs);
+};

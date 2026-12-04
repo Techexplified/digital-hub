@@ -1,16 +1,16 @@
 import { authenticate } from "../shopify.server";
 import prisma from "../db.server";
 
-export const loader = async ({ request }) => {
-  console.log("=== DOWNLOADS ROUTE HIT ===", request.url);
+// Short-lived in-memory cache for customer email lookups (avoids repeated Admin GraphQL calls)
+const customerEmailCache = new Map();
+const CACHE_TTL_MS = 5 * 60 * 1000;
 
+export const loader = async ({ request }) => {
   try {
     const { session, admin } = await authenticate.public.appProxy(request);
-    console.log("Proxy auth result:", { hasSession: !!session, hasAdmin: !!admin });
 
     const url = new URL(request.url);
     const loggedInCustomerId = url.searchParams.get("logged_in_customer_id");
-    console.log("logged_in_customer_id:", loggedInCustomerId);
     const now = new Date();
 
     if (!loggedInCustomerId) {
@@ -21,19 +21,31 @@ export const loader = async ({ request }) => {
       return Response.json({ error: "No session found for shop" }, { status: 401 });
     }
 
-    const customerResponse = await admin.graphql(`
-      query getCustomer($id: ID!) {
-        customer(id: $id) {
-          email
-        }
-      }`,
-      { variables: { id: `gid://shopify/Customer/${loggedInCustomerId}` } }
-    );
+    const cacheKey = `${session.shop}:${loggedInCustomerId}`;
+    const cached = customerEmailCache.get(cacheKey);
+    let customerEmail = cached && cached.expiresAt > Date.now() ? cached.email : null;
 
-    const customerData = await customerResponse.json();
-    console.log("Customer GraphQL response:", JSON.stringify(customerData));
+    if (!customerEmail) {
+      const customerResponse = await admin.graphql(
+        `#graphql
+        query getCustomer($id: ID!) {
+          customer(id: $id) {
+            email
+          }
+        }`,
+        { variables: { id: `gid://shopify/Customer/${loggedInCustomerId}` } },
+      );
 
-    const customerEmail = customerData?.data?.customer?.email;
+      const customerData = await customerResponse.json();
+      customerEmail = customerData?.data?.customer?.email || null;
+
+      if (customerEmail) {
+        customerEmailCache.set(cacheKey, {
+          email: customerEmail,
+          expiresAt: Date.now() + CACHE_TTL_MS,
+        });
+      }
+    }
 
     if (!customerEmail) {
       return Response.json({ error: "Customer not found" }, { status: 404 });
@@ -41,43 +53,90 @@ export const loader = async ({ request }) => {
 
     const tokens = await prisma.downloadToken.findMany({
       where: {
-        customerEmail,
-        OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
-        group: {
-      shop: session.shop,
-    },
+        customerEmail: { equals: customerEmail, mode: "insensitive" },
+        OR: [{ asset: { shop: session.shop } }, { group: { shop: session.shop } }],
       },
-      include: {
+      select: {
+        token: true,
+        orderId: true,
+        expiresAt: true,
+        downloadCount: true,
+        maxDownloads: true,
+        assetId: true,
+        asset: {
+          select: {
+            id: true,
+            type: true,
+            name: true,
+            fileName: true,
+            size: true,
+            url: true,
+            linkName: true,
+            instructions: true,
+            version: true,
+          },
+        },
         group: {
-          include: { assets: true },
+          select: {
+            accessLimit: true,
+            assets: {
+              select: {
+                id: true,
+                type: true,
+                name: true,
+                fileName: true,
+                size: true,
+                url: true,
+                linkName: true,
+                instructions: true,
+                version: true,
+              },
+            },
+          },
         },
       },
+      orderBy: { createdAt: "desc" },
     });
 
-    console.log(`Shop: ${session?.shop} | Email: ${customerEmail} | Tokens: ${tokens.length}`);
+    const downloads = tokens.map((t) => {
+      const limit = t.assetId ? t.maxDownloads : (t.maxDownloads ?? t.group?.accessLimit ?? null);
+      const isExpired = Boolean(t.expiresAt && t.expiresAt <= now);
+      const isLimitReached = Boolean(limit != null && t.downloadCount >= limit);
+      const remainingDownloads =
+        limit != null ? Math.max(0, limit - (t.downloadCount || 0)) : null;
+      const assetList = t.asset ? [t.asset] : t.group?.assets || [];
 
-    const downloads = tokens
-      .filter((t) => !t.group?.accessLimit || t.downloadCount < t.group.accessLimit)
-      .map((t) => ({
+      return {
         token: t.token,
+        orderId: t.orderId,
         expiresAt: t.expiresAt,
         downloadCount: t.downloadCount,
-        accessLimit: t.group?.accessLimit,
-        assets: t.group?.assets.map((a) => ({
+        accessLimit: limit,
+        remainingDownloads,
+        isExpired,
+        isLimitReached,
+        assets: assetList.map((a) => ({
           id: a.id,
           type: a.type,
           name: a.name || a.linkName,
+          fileName: a.fileName || a.name || "download",
           size: a.size,
           url: a.url,
           linkName: a.linkName,
           link_name: a.linkName,
           instructions: a.instructions,
-        })) || [],
-      }));
+          version: a.version || 1,
+          isUpdated: (a.version || 1) > 1,
+        })),
+      };
+    });
 
-    return Response.json({ downloads });
+    return Response.json(
+      { downloads },
+      { headers: { "Cache-Control": "private, no-store" } },
+    );
   } catch (err) {
     console.error("=== DOWNLOADS ROUTE ERROR ===", err);
-    throw err;
+    return Response.json({ error: "Internal error" }, { status: 500 });
   }
 };

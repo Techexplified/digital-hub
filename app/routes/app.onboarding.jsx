@@ -1,9 +1,16 @@
-import { useEffect } from "react";
-import { useNavigate, useLoaderData, useFetcher, useRouteError, useSearchParams } from "react-router";
+import { useEffect, useState } from "react";
+import {
+  useFetcher,
+  useLoaderData,
+  useNavigate,
+  useRouteError,
+  useSearchParams,
+} from "react-router";
 import { useAppBridge } from "@shopify/app-bridge-react";
 import { boundary } from "@shopify/shopify-app-react-router/server";
 import { authenticate } from "../shopify.server";
 import prisma from "../db.server";
+import { buildAppUrl, currentEmbeddedAction } from "../utils/embedded-navigation";
 import styles from "../components/app.onboarding.module.css";
 
 export const loader = async ({ request }) => {
@@ -15,15 +22,23 @@ export const loader = async ({ request }) => {
   });
 
   if (shopRecord?.onboardingCompleted) {
-    throw redirect("/app");
+    throw redirect("/app/dashboard");
   }
 
-  return { shop };
+  return {
+    shop,
+    extensionId:
+      // eslint-disable-next-line no-undef
+      process.env.SHOPIFY_DIGITAL_HUB_LIBRARY_ID ||
+      "5d1104e2-fb72-63a0-37cf-caa065f01c888b784e9a",
+  };
 };
 
 export const action = async ({ request }) => {
   const { session } = await authenticate.admin(request);
   const shop = session.shop;
+  const formData = await request.formData();
+  void formData.get("intent");
 
   await prisma.shop.upsert({
     where: { shop },
@@ -31,178 +46,365 @@ export const action = async ({ request }) => {
     create: { shop, onboardingCompleted: true },
   });
 
-  return { success: true };
+  return {
+    success: true,
+    redirectTo: "/app/dashboard",
+  };
 };
 
-// Inline SVG components
-const AppBlockIcon = () => (
+const PREVIEW_ASSETS = [
+  {
+    badge: "PDF",
+    badgeTone: "pdf",
+    title: "Summer Planner",
+    meta: "3 downloads left",
+    actionLabel: "Download",
+    actionTone: "primary",
+  },
+  {
+    badge: "LINK",
+    badgeTone: "link",
+    title: "Focus Course",
+    meta: "Access for 30 days",
+    actionLabel: "Open",
+    actionTone: "secondary",
+  },
+  {
+    badge: "MP3",
+    badgeTone: "mp3",
+    title: "Morning Audio",
+    meta: "Unlimited",
+    actionLabel: "Download",
+    actionTone: "primary",
+  },
+];
+
+const FEATURE_CARDS = [
+  {
+    number: "01",
+    title: "Add files or links",
+    description: "Up to 20 at once.",
+    icon: "upload",
+  },
+  {
+    number: "02",
+    title: "Link to products",
+    description: "Any product or variant.",
+    icon: "link",
+  },
+  {
+    number: "03",
+    title: "Set access",
+    description: "Download limits and expiry.",
+    icon: "lock",
+  },
+];
+
+const ArrowUpRightIcon = () => (
   <svg
-    width="22"
-    height="22"
+    width="15"
+    height="15"
     viewBox="0 0 24 24"
     fill="none"
     stroke="currentColor"
     strokeWidth="2.2"
     strokeLinecap="round"
     strokeLinejoin="round"
+    aria-hidden="true"
   >
-    <rect x="3" y="3" width="18" height="18" rx="2" />
-    <rect x="7" y="7" width="4" height="4" rx="0.5" fill="currentColor" />
-    <rect x="13" y="7" width="4" height="4" rx="0.5" />
-    <rect x="7" y="13" width="10" height="4" rx="0.5" />
+    <line x1="7" y1="17" x2="17" y2="7" />
+    <polyline points="8 7 17 7 17 16" />
   </svg>
 );
 
-const ExternalLinkIcon = () => (
+const ArrowRightIcon = () => (
   <svg
-    width="16"
-    height="16"
+    width="15"
+    height="15"
     viewBox="0 0 24 24"
     fill="none"
     stroke="currentColor"
-    strokeWidth="2.5"
+    strokeWidth="2.2"
     strokeLinecap="round"
     strokeLinejoin="round"
+    aria-hidden="true"
   >
-    <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
-    <polyline points="15 3 21 3 21 9" />
-    <line x1="10" y1="14" x2="21" y2="3" />
+    <line x1="5" y1="12" x2="19" y2="12" />
+    <polyline points="12 5 19 12 12 19" />
   </svg>
 );
 
-const LightBulbIcon = () => (
+const LockIcon = () => (
   <svg
-    width="18"
-    height="18"
+    width="11"
+    height="11"
     viewBox="0 0 24 24"
     fill="none"
     stroke="currentColor"
     strokeWidth="2"
     strokeLinecap="round"
     strokeLinejoin="round"
+    aria-hidden="true"
   >
-    <path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A5.5 5.5 0 0 0 7.5 8c0 1.3.5 2.6 1.5 3.5.8.8 1.3 1.5 1.5 2.5" />
-    <path d="M9 18h6" />
-    <path d="M10 22h4" />
+    <rect x="4" y="11" width="16" height="10" rx="2" />
+    <path d="M8 11V7a4 4 0 0 1 8 0v4" />
   </svg>
 );
 
-const DoubleCheckIcon = () => (
+const CheckIcon = () => (
   <svg
-    width="16"
-    height="16"
+    width="14"
+    height="14"
     viewBox="0 0 24 24"
     fill="none"
     stroke="currentColor"
     strokeWidth="2.5"
     strokeLinecap="round"
     strokeLinejoin="round"
+    aria-hidden="true"
   >
-    <polyline points="17 6 8.5 15 5 11.5" />
-    <polyline points="21 6 12.5 15 11 13.5" />
+    <polyline points="20 6 9 17 4 12" />
   </svg>
 );
+
+const FEATURE_ICONS = {
+  upload: (
+    <svg
+      width="17"
+      height="17"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+      <polyline points="17 8 12 3 7 8" />
+      <line x1="12" y1="3" x2="12" y2="15" />
+    </svg>
+  ),
+  link: (
+    <svg
+      width="17"
+      height="17"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+      <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+    </svg>
+  ),
+  lock: (
+    <svg
+      width="17"
+      height="17"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <rect x="4" y="11" width="16" height="10" rx="2" />
+      <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+    </svg>
+  ),
+};
 
 export default function Onboarding() {
   const shopify = useAppBridge();
   const navigate = useNavigate();
   const fetcher = useFetcher();
   const [searchParams] = useSearchParams();
-  const { shop } = useLoaderData();
+  const { shop, extensionId } = useLoaderData();
+  const [isLibraryOn, setIsLibraryOn] = useState(false);
 
-  // const handleOpenThemeEditor = () => {
-  //   try {
-  //     shopify.toast.show("Opening Shopify Theme Editor...");
-  //   } catch (err) {
-  //     console.log("Opening Shopify Theme Editor...");
-  //   }
-  //   console.log("Shop value:", shop);
-  //   window.open(`https://${shop}/admin/themes/current/editor?context=apps`, "_blank");
-  // };
+  const isSubmitting = fetcher.state !== "idle";
 
   const handleOpenThemeEditor = () => {
-  try {
-    shopify.toast.show("Opening Shopify Theme Editor...");
-  } catch (err) {
-    console.log("Opening Shopify Theme Editor...");
-  }
-  
-  const themeEditorUrl = `https://admin.shopify.com/store/${shop.replace('.myshopify.com', '')}/themes/current/editor?context=apps`;  
-  // Use App Bridge navigation for embedded apps
-  open(themeEditorUrl, "_blank");
-};
+    const storeHandle = shop.replace(/\.myshopify\.com$/i, "");
+    const activateAppId = `${extensionId}/digital-library`;
+    const themeEditorUrl = `https://admin.shopify.com/store/${storeHandle}/themes/current/editor?context=apps&activateAppId=${encodeURIComponent(activateAppId)}`;
+    window.open(themeEditorUrl, "_blank", "noopener,noreferrer");
+    setIsLibraryOn(true);
+  };
 
-  const handleFinishSetup = () => {
-    fetcher.submit({}, { method: "POST" });
+  const completeOnboarding = (intent) => {
+    fetcher.submit(
+      { intent },
+      {
+        method: "POST",
+        action: currentEmbeddedAction("/app/onboarding", searchParams),
+      },
+    );
   };
 
   useEffect(() => {
     if (fetcher.data?.success) {
       try {
-        shopify.toast.show("Setup finished successfully!");
-      } catch (err) {
-        console.log("Toast failed - Setup finished successfully.");
+        shopify.toast.show("Digital Hub setup saved!");
+      } catch {
+        // App Bridge toast may be unavailable outside the admin iframe
       }
-      const query = searchParams.toString();
-      navigate(query ? `/app?${query}` : "/app");
+      const target = fetcher.data.redirectTo || "/app/dashboard";
+      navigate(buildAppUrl(target, searchParams));
     }
   }, [fetcher.data, navigate, searchParams, shopify]);
 
-  const isSubmitting = fetcher.state === "submitting";
-
   return (
     <div className={styles.pageContainer}>
-      <main className={styles.mainContent}>
-        <div className={styles.card}>
-          <div className={styles.header}>
-            <h1 className={styles.title}>Welcome aboard!</h1>
-            <p className={styles.subtitle}>Let's get your app up and running in just a few steps.</p>
-          </div>
-
-          <div className={styles.section}>
-            <div className={styles.sectionHeader}>
-              <h2 className={styles.sectionTitle}>Add App Block to Theme</h2>
-              <p className={styles.sectionSubtitle}>Choose where you want your customers to access their files.</p>
-              <p className={styles.recommendation}>Recommendation: Add to Customer Account Page</p>
+      <div className={styles.wrapper}>
+        <section className={styles.heroCard}>
+          <div className={styles.heroLeft}>
+            <div className={styles.welcomeBadge}>
+              <span className={styles.welcomeDot} />
+              <span>Welcome to Digital Hub</span>
             </div>
 
-            <div className={styles.previewContainer}>
-              <div className={styles.previewBox}>
-                <div className={styles.previewIconWrapper}>
-                  <AppBlockIcon />
+            <h1 className={styles.heroTitle}>Sell files buyers can&apos;t share.</h1>
+            <p className={styles.heroSubtitle}>
+              A secure library on your store. Buyers sign in to open what they bought.
+            </p>
+
+            <div className={styles.stepCard}>
+              <div className={styles.stepHeader}>
+                <div className={styles.stepTitleGroup}>
+                  <span className={styles.stepLabel}>STEP 1</span>
+                  <span className={styles.stepHeading}>Turn on your Digital Library</span>
                 </div>
-                <span className={styles.previewText}>App block preview</span>
+
+                <span
+                  className={`${styles.statusPill} ${
+                    isLibraryOn ? styles.statusOn : styles.statusOff
+                  }`}
+                >
+                  <span className={styles.statusDot} />
+                  {isLibraryOn ? "On" : "Off"}
+                </span>
               </div>
 
-              <button
-                type="button"
-                className={styles.themeEditorButton}
-                onClick={handleOpenThemeEditor}
-              >
-                <ExternalLinkIcon /> Open Theme Editor
-              </button>
-            </div>
-
-            <div className={styles.tipBanner}>
-              <span className={styles.tipIcon}>
-                <LightBulbIcon />
-              </span>
-              <span>Tip: Look for "App Blocks" in the sidebar of the theme editor.</span>
+              <div className={styles.stepActions}>
+                {isLibraryOn ? (
+                  <button
+                    type="button"
+                    className={styles.primaryButton}
+                    onClick={() => completeOnboarding("add_asset")}
+                    disabled={isSubmitting}
+                  >
+                    <span>Add your first asset</span>
+                    <ArrowRightIcon />
+                  </button>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      className={styles.primaryButton}
+                      onClick={handleOpenThemeEditor}
+                      disabled={isSubmitting}
+                    >
+                      <span>Open theme editor</span>
+                      <ArrowUpRightIcon />
+                    </button>
+                    <button
+                      type="button"
+                      className={styles.skipButton}
+                      onClick={() => completeOnboarding("skip")}
+                      disabled={isSubmitting}
+                    >
+                      Skip for now
+                    </button>
+                  </>
+                )}
+              </div>
             </div>
           </div>
 
-          <div className={styles.footer}>
-            <button
-              type="button"
-              className={styles.finishButton}
-              onClick={handleFinishSetup}
-              disabled={isSubmitting}
-            >
-              <DoubleCheckIcon /> Finish Setup
-            </button>
+          <div className={styles.heroRight}>
+            <div className={styles.previewFrame}>
+              <div className={styles.browserWindow}>
+                <div className={styles.browserBar}>
+                  <div className={styles.browserDots} aria-hidden="true">
+                    <span className={styles.browserDot} />
+                    <span className={styles.browserDot} />
+                    <span className={styles.browserDot} />
+                  </div>
+                  <span className={styles.browserUrl}>yourstore.com/my-downloads</span>
+                </div>
+
+                <div className={styles.browserBody}>
+                  <div className={styles.downloadsHeader}>
+                    <span className={styles.downloadsTitle}>Your downloads</span>
+                    <span className={styles.signedInBadge}>
+                      <LockIcon />
+                      <span>Signed in</span>
+                    </span>
+                  </div>
+
+                  <div className={styles.previewList}>
+                    {PREVIEW_ASSETS.map((item) => (
+                      <div key={item.title} className={styles.previewRow}>
+                        <div className={styles.previewRowLeft}>
+                          <span
+                            className={`${styles.assetBadge} ${styles[`badge_${item.badgeTone}`]}`}
+                          >
+                            {item.badge}
+                          </span>
+                          <div className={styles.assetText}>
+                            <span className={styles.assetTitle}>{item.title}</span>
+                            <span className={styles.assetMeta}>{item.meta}</span>
+                          </div>
+                        </div>
+                        <span
+                          className={`${styles.previewBtn} ${
+                            item.actionTone === "primary"
+                              ? styles.previewBtnPrimary
+                              : styles.previewBtnSecondary
+                          }`}
+                        >
+                          {item.actionLabel}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <div className={styles.deliveryToast}>
+                <span className={styles.deliveryIcon}>
+                  <CheckIcon />
+                </span>
+                <div className={styles.deliveryText}>
+                  <span className={styles.deliveryTitle}>Order #1043 delivered</span>
+                  <span className={styles.deliverySub}>2 seconds after payment</span>
+                </div>
+              </div>
+            </div>
           </div>
-        </div>
-      </main>
+        </section>
+
+        <section className={styles.featuresGrid} aria-label="How Digital Hub works">
+          {FEATURE_CARDS.map((card) => (
+            <div key={card.number} className={styles.featureCard}>
+              <div className={styles.featureTop}>
+                <div className={styles.featureIconBox}>{FEATURE_ICONS[card.icon]}</div>
+                <span className={styles.featureNumber}>{card.number}</span>
+              </div>
+              <div className={styles.featureBody}>
+                <h2 className={styles.featureTitle}>{card.title}</h2>
+                <p className={styles.featureDescription}>{card.description}</p>
+              </div>
+            </div>
+          ))}
+        </section>
+      </div>
     </div>
   );
 }

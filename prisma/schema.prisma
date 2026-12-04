@@ -41,44 +41,115 @@ model AssetGroup {
 }
 
 model Asset {
-  id           Int         @id @default(autoincrement())
-  groupId      Int?        @map("group_id")
-  type         String?
-  name         String?
-  size         Int?
-  fileData     Bytes?      @map("file_data")
-  url          String?
-  linkName     String?     @map("link_name")
-  instructions String?
-  group        AssetGroup? @relation(fields: [groupId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  id             Int                @id @default(autoincrement())
+  shop           String?
+  groupId        Int?               @map("group_id")
+  type           String?
+  name           String?
+  fileName       String?            @map("file_name")
+  size           Int?
+  mimeType       String?            @map("mime_type")
+  fileData       Bytes?             @map("file_data")
+  storageUrl     String?            @map("storage_url")
+  url            String?
+  linkName       String?            @map("link_name")
+  instructions   String?
+  version        Int                @default(1)
+  accessMode     String             @default("default") @map("access_mode")
+  maxDownloads   Int?               @map("max_downloads")
+  expiryDays     Int?               @map("expiry_days")
+  createdAt      DateTime           @default(now()) @map("created_at")
+  updatedAt      DateTime           @default(now()) @updatedAt @map("updated_at")
+  group          AssetGroup?        @relation(fields: [groupId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  productLinks   AssetProductLink[]
+  downloadTokens DownloadToken[]
+  downloadLogs   DownloadLog[]
+  versions       AssetVersion[]
 
+  @@index([shop])
   @@map("assets")
 }
 
-model DownloadToken {
-  id            Int        @id @default(autoincrement())
-  customerEmail String?    @map("customer_email")
-  orderId       String?    @map("order_id")
-  groupId       Int?       @map("group_id")
-  token         String?    @unique
-  expiresAt     DateTime?  @map("expires_at")
-  downloadCount Int        @default(0) @map("download_count")
-  createdAt     DateTime?  @default(now()) @map("created_at")
-  group         AssetGroup? @relation(fields: [groupId], references: [id])
+model AssetVersion {
+  id         Int      @id @default(autoincrement())
+  assetId    Int      @map("asset_id")
+  version    Int
+  fileName   String?  @map("file_name")
+  size       Int?
+  mimeType   String?  @map("mime_type")
+  fileData   Bytes?   @map("file_data")
+  storageUrl String?  @map("storage_url")
+  url        String?
+  createdAt  DateTime @default(now()) @map("created_at")
 
-  saleAmount  Decimal?
-  currency    String?
+  asset Asset @relation(fields: [assetId], references: [id], onDelete: Cascade)
+
+  @@index([assetId])
+  @@map("asset_versions")
+}
+
+model AssetProductLink {
+  id           Int      @id @default(autoincrement())
+  shop         String
+  assetId      Int      @map("asset_id")
+  productId    String   @map("product_id")
+  variantId    String?  @map("variant_id")
+  productTitle String?  @map("product_title")
+  variantTitle String?  @map("variant_title")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  asset Asset @relation(fields: [assetId], references: [id], onDelete: Cascade)
+
+  @@index([shop, productId])
+  @@index([assetId, productId, variantId])
+  @@map("asset_product_links")
+}
+
+model DownloadToken {
+  id            Int           @id @default(autoincrement())
+  customerEmail String?       @map("customer_email")
+  orderId       String?       @map("order_id")
+  groupId       Int?          @map("group_id")
+  assetId       Int?          @map("asset_id")
+  token         String?       @unique
+  expiresAt     DateTime?     @map("expires_at")
+  maxDownloads  Int?          @map("max_downloads")
+  downloadCount Int           @default(0) @map("download_count")
+  createdAt     DateTime?     @default(now()) @map("created_at")
+  group         AssetGroup?   @relation(fields: [groupId], references: [id])
+  asset         Asset?        @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  downloadLogs  DownloadLog[]
+
+  saleAmount Decimal?
+  currency   String?
 
   @@map("download_tokens")
 }
 
+model DownloadLog {
+  id            Int            @id @default(autoincrement())
+  shop          String
+  tokenId       Int?           @map("token_id")
+  assetId       Int?           @map("asset_id")
+  orderId       String?        @map("order_id")
+  customerEmail String?        @map("customer_email")
+  downloadedAt  DateTime       @default(now()) @map("downloaded_at")
+  token         DownloadToken? @relation(fields: [tokenId], references: [id], onDelete: SetNull)
+  asset         Asset?         @relation(fields: [assetId], references: [id], onDelete: SetNull)
+
+  @@index([shop, downloadedAt])
+  @@map("download_logs")
+}
+
 model ShopSettings {
-  id                 Int      @id @default(autoincrement())
-  shop               String   @unique
-  portalHeaderText   String   @default("My Digital Vault")
-  loginPromptMessage String   @default("Please log in to your customer account to access and download your purchased files.")
-  createdAt          DateTime @default(now())
-  updatedAt          DateTime @updatedAt
+  id                  Int      @id @default(autoincrement())
+  shop                String   @unique
+  portalHeaderText    String   @default("My Digital Vault")
+  loginPromptMessage  String   @default("Please log in to your customer account to access and download your purchased files.")
+  defaultMaxDownloads Int?     @default(5) @map("default_max_downloads")
+  defaultExpiryDays   Int?     @map("default_expiry_days")
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
 }
 
 model Shop {

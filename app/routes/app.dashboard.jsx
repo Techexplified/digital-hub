@@ -1,269 +1,328 @@
-import { useState, useMemo } from "react";
-import { useLoaderData, useRouteError, useNavigate, Link } from "react-router";
+import { useMemo, useState } from "react";
+import { useLoaderData, useNavigate, useRouteError, useSearchParams } from "react-router";
 import { authenticate } from "../shopify.server";
 import prisma from "../db.server";
 import { boundary } from "@shopify/shopify-app-react-router/server";
+import { buildAppUrl } from "../utils/embedded-navigation";
 import styles from "../components/app.dashboard.module.css";
 
-// 1. Loader - Queries database & shopify graphql api
+const EMPTY_SKELETON_ROWS = [
+  { assetWidth: "136px", linkedWidth: "74px", accessWidth: "58px", downloadsWidth: "32px" },
+  { assetWidth: "104px", linkedWidth: "52px", accessWidth: "74px", downloadsWidth: "24px" },
+];
+
+const formatBytes = (bytes) => {
+  if (!bytes) return "";
+  const k = 1024;
+  const sizes = ["B", "KB", "MB", "GB"];
+  const i = Math.min(sizes.length - 1, Math.floor(Math.log(bytes) / Math.log(k)));
+  return `${parseFloat((bytes / Math.pow(k, i)).toFixed(1))} ${sizes[i]}`;
+};
+
+const extractHost = (rawUrl) => {
+  if (!rawUrl) return "";
+  try {
+    return new URL(rawUrl).hostname.replace(/^www\./i, "");
+  } catch {
+    return rawUrl;
+  }
+};
+
+const formatAccessLabel = (mode, maxDownloads, expiryDays) => {
+  const prefix = mode === "custom" ? "Custom" : "Default";
+  const parts = [];
+  if (maxDownloads != null) {
+    parts.push(`${maxDownloads} ${maxDownloads === 1 ? "download" : "downloads"}`);
+  }
+  if (expiryDays != null) {
+    parts.push(`${expiryDays} ${expiryDays === 1 ? "day" : "days"}`);
+  }
+  if (parts.length === 0) {
+    parts.push("Unlimited");
+  }
+  return `${prefix} · ${parts.join(", ")}`;
+};
+
+const formatCustomerLabel = (email) => {
+  if (!email) return "A buyer";
+  const local = email.split("@")[0] || email;
+  return local.length > 18 ? `${local.slice(0, 18)}…` : local;
+};
+
+const getAssetBadge = (type, name) => {
+  if (type === "link") return { label: "LINK", tone: "link" };
+  const parts = (name || "").split(".");
+  const ext = parts.length > 1 ? parts[parts.length - 1].toUpperCase().slice(0, 4) : "FILE";
+  if (ext === "PDF") return { label: "PDF", tone: "pdf" };
+  if (ext === "MP3" || ext === "WAV") return { label: ext, tone: "mp3" };
+  if (ext === "MP4" || ext === "MOV") return { label: ext, tone: "mp4" };
+  return { label: ext, tone: "zip" };
+};
+
+const currencyCache = new Map();
+
 export const loader = async ({ request }) => {
   const { admin, session } = await authenticate.admin(request);
   const shop = session.shop;
 
-  const assetGroups = await prisma.assetGroup.findMany({
-    where: {
-      shop,
-      productId: { not: null },
-    },
-    include: {
-      assets: true,
-      downloadTokens: true,
-    },
-  });
+  const thirtyDaysAgo = new Date();
+  thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
 
-  const productIds = [
-    ...new Set(assetGroups.map((ag) => ag.productId).filter(Boolean)),
-  ];
+  const cachedCurrency = currencyCache.get(shop);
 
-  let currencyCode = "USD";
-  let shopifyProducts = [];
+  const [v2Assets, v1Groups, settings, recentTokens, latestLog, shopCurrency] =
+    await Promise.all([
+      prisma.asset.findMany({
+        where: { shop },
+        select: {
+          id: true,
+          type: true,
+          name: true,
+          linkName: true,
+          size: true,
+          url: true,
+          accessMode: true,
+          maxDownloads: true,
+          expiryDays: true,
+          createdAt: true,
+          productLinks: {
+            select: {
+              productId: true,
+              productTitle: true,
+            },
+          },
+          downloadTokens: {
+            select: {
+              downloadCount: true,
+            },
+          },
+        },
+        orderBy: { createdAt: "desc" },
+      }),
+      prisma.assetGroup.findMany({
+        where: { shop },
+        select: {
+          id: true,
+          productId: true,
+          accessLimit: true,
+          assets: {
+            select: {
+              id: true,
+              type: true,
+              name: true,
+              linkName: true,
+              size: true,
+              url: true,
+            },
+          },
+          downloadTokens: {
+            select: {
+              downloadCount: true,
+            },
+          },
+        },
+        orderBy: { createdAt: "desc" },
+      }),
+      prisma.shopSettings.findUnique({
+        where: { shop },
+        select: {
+          defaultMaxDownloads: true,
+          defaultExpiryDays: true,
+        },
+      }),
+      prisma.downloadToken.findMany({
+        where: {
+          createdAt: { gte: thirtyDaysAgo },
+          OR: [{ asset: { shop } }, { group: { shop } }],
+        },
+        select: {
+          orderId: true,
+          saleAmount: true,
+        },
+      }),
+      prisma.downloadLog.findFirst({
+        where: { shop },
+        orderBy: { downloadedAt: "desc" },
+        select: {
+          customerEmail: true,
+          asset: {
+            select: { name: true, linkName: true },
+          },
+        },
+      }),
+      cachedCurrency
+        ? Promise.resolve(cachedCurrency)
+        : admin
+            .graphql(`#graphql query GetDashboardCurrency { shop { currencyCode } }`)
+            .then((r) => r.json())
+            .then((j) => {
+              const code = j?.data?.shop?.currencyCode || "USD";
+              currencyCache.set(shop, code);
+              return code;
+            })
+            .catch(() => "USD"),
+    ]);
 
-  try {
-    if (productIds.length > 0) {
-      // Chunk into batches of 250 to stay within Shopify's nodes() limit
-      const chunkSize = 250;
-      const chunks = [];
-      for (let i = 0; i < productIds.length; i += chunkSize) {
-        chunks.push(productIds.slice(i, i + chunkSize));
-      }
+  const v1AssetsCount = v1Groups.reduce((sum, g) => sum + (g.assets?.length || 0), 0);
+  const totalAssetsCount = v2Assets.length + v1AssetsCount;
 
-      for (const chunk of chunks) {
-        const graphqlResponse = await admin.graphql(
-          `#graphql
-          query getDashboardData($ids: [ID!]!) {
-            shop {
-              currencyCode
-            }
-            nodes(ids: $ids) {
-              ... on Product {
-                id
-                title
-                status
-                totalVariants
-                featuredImage {
-                  url
-                }
-              }
-            }
-          }`,
-          { variables: { ids: chunk } }
-        );
-        const graphqlData = await graphqlResponse.json();
-        currencyCode = graphqlData?.data?.shop?.currencyCode || currencyCode;
-        const nodes = (graphqlData?.data?.nodes || []).filter(Boolean);
-        shopifyProducts = [...shopifyProducts, ...nodes];
-      }
-    } else {
-      const graphqlResponse = await admin.graphql(
-        `#graphql
-        query getShopCurrency {
-          shop {
-            currencyCode
-          }
-        }`
-      );
-      const graphqlData = await graphqlResponse.json();
-      currencyCode = graphqlData?.data?.shop?.currencyCode || "USD";
-    }
-  } catch (error) {
-    console.error("Error querying Shopify GraphQL:", error);
-  }
-
-  const allTokens = assetGroups.flatMap((g) => g.downloadTokens || []);
-
-  const now = new Date();
-  const startOfThisMonth = new Date(now.getFullYear(), now.getMonth(), 1);
-  const startOfLastMonth = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-  const endOfLastMonth = new Date(now.getFullYear(), now.getMonth(), 0, 23, 59, 59, 999);
-
-  const tokensThisMonth = allTokens.filter(
-    (t) => t.createdAt && new Date(t.createdAt) >= startOfThisMonth
-  );
-  const tokensLastMonth = allTokens.filter(
-    (t) =>
-      t.createdAt &&
-      new Date(t.createdAt) >= startOfLastMonth &&
-      new Date(t.createdAt) <= endOfLastMonth
-  );
-
-  const ordersCurrent = new Set(tokensThisMonth.map((t) => t.orderId).filter(Boolean)).size;
-  const ordersPrevious = new Set(tokensLastMonth.map((t) => t.orderId).filter(Boolean)).size;
-
-  // TODO: wire actual sales total once stored on DownloadToken or a new Order model
-  //const salesCurrent = 0;
-  //const salesPrevious = 0;
-  //the above to do is done
-
-    const salesCurrent = tokensThisMonth.reduce(
-    (sum, t) => sum + (parseFloat(t.saleAmount) || 0), 0
-  );
-  const salesPrevious = tokensLastMonth.reduce(
-    (sum, t) => sum + (parseFloat(t.saleAmount) || 0), 0
-  );
-
-  const liveProductsCurrent = shopifyProducts.filter((p) => p.status === "ACTIVE").length;
-  // TODO: compute properly once enough historical data exists
-  const liveProductsPrevious = 0;
-
-  const productsMap = {};
-  for (const shopifyProduct of shopifyProducts) {
-    productsMap[shopifyProduct.id] = {
-      id: shopifyProduct.id,
-      title: shopifyProduct.title,
-      status:
-        shopifyProduct.status === "ACTIVE"
-          ? "Active"
-          : shopifyProduct.status === "DRAFT"
-            ? "Draft"
-            : "Archived",
-      variantCount: shopifyProduct.totalVariants || 0,
-      imageUrl: shopifyProduct.featuredImage?.url || null,
-      assetCount: 0,
-      downloads: 0,
-      sales: 0,
+  if (totalAssetsCount === 0) {
+    return {
+      hasAssets: false,
+      analytics: { ordersCount: 0, salesTotal: 0 },
+      activity: { latestText: null, needAttentionCount: 0 },
+      assets: [],
+      currencyCode: shopCurrency || "USD",
     };
   }
 
-  // for (const group of assetGroups) {
-  //   const pId = group.productId;
-  //   if (pId && productsMap[pId]) {
-  //     productsMap[pId].assetCount += group.assets?.length || 0;
-  //     productsMap[pId].downloads +=
-  //       group.downloadTokens?.reduce(
-  //         (sum, token) => sum + (token.downloadCount || 0),
-  //         0
-  //       ) || 0;
-  //   }
-  // }
+  const currencyCode = shopCurrency || "USD";
 
-  for (const group of assetGroups) {
-  const pId = group.productId;
-  if (pId && productsMap[pId]) {
-    productsMap[pId].assetCount += group.assets?.length || 0;
-    productsMap[pId].downloads += group.downloadTokens?.reduce(
-      (sum, token) => sum + (token.downloadCount || 0), 0
-    ) || 0;
-    productsMap[pId].sales += group.downloadTokens?.reduce(
-      (sum, token) => sum + (parseFloat(token.saleAmount) || 0), 0
-    ) || 0;
+  const defaultMax = settings?.defaultMaxDownloads !== undefined ? settings.defaultMaxDownloads : 5;
+  const defaultExpiry = settings?.defaultExpiryDays ?? null;
+  const tenMinutesAgo = Date.now() - 10 * 60 * 1000;
+
+  const assetRows = [];
+
+  for (const asset of v2Assets) {
+    const uniqueProducts = new Map();
+    for (const link of asset.productLinks || []) {
+      if (!uniqueProducts.has(link.productId)) {
+        uniqueProducts.set(link.productId, link.productTitle || "Product");
+      }
+    }
+
+    const mode = asset.accessMode === "custom" ? "custom" : "default";
+    const effectiveMax = mode === "custom" ? asset.maxDownloads : defaultMax;
+    const effectiveExpiry = mode === "custom" ? asset.expiryDays : defaultExpiry;
+    const downloads = (asset.downloadTokens || []).reduce(
+      (sum, t) => sum + (t.downloadCount || 0),
+      0,
+    );
+
+    const isJustAdded = asset.createdAt && new Date(asset.createdAt).getTime() >= tenMinutesAgo;
+    const sizeText = formatBytes(asset.size);
+    const meta =
+      asset.type === "link"
+        ? extractHost(asset.url)
+        : [sizeText, isJustAdded ? "Just added" : null].filter(Boolean).join(" · ");
+
+    assetRows.push({
+      id: `v2-${asset.id}`,
+      assetId: asset.id,
+      type: asset.type || "file",
+      name: asset.name || asset.linkName || "Untitled",
+      meta,
+      linkedNames: Array.from(uniqueProducts.values()),
+      linkedCount: uniqueProducts.size,
+      accessText: formatAccessLabel(mode, effectiveMax, effectiveExpiry),
+      downloads,
+      isLive: uniqueProducts.size > 0,
+    });
   }
-}
+
+  for (const group of v1Groups) {
+    const groupDownloads = (group.downloadTokens || []).reduce(
+      (sum, t) => sum + (t.downloadCount || 0),
+      0,
+    );
+    for (const asset of group.assets || []) {
+      const isLive = Boolean(group.productId);
+      assetRows.push({
+        id: `v1-${asset.id}`,
+        assetId: asset.id,
+        type: asset.type || "file",
+        name: asset.name || asset.linkName || "Untitled",
+        meta: asset.type === "link" ? extractHost(asset.url) : formatBytes(asset.size),
+        linkedNames: isLive ? ["Linked product"] : [],
+        linkedCount: isLive ? 1 : 0,
+        accessText: formatAccessLabel("custom", group.accessLimit ?? null, 7),
+        downloads: groupDownloads,
+        isLive,
+      });
+    }
+  }
+
+  const ordersCount = new Set(recentTokens.map((t) => t.orderId).filter(Boolean)).size;
+  const salesTotal = recentTokens.reduce(
+    (sum, t) => sum + (parseFloat(String(t.saleAmount || 0)) || 0),
+    0,
+  );
+  const needAttentionCount = assetRows.filter((a) => !a.isLive).length;
+
+  let latestText = "No downloads recorded yet";
+  if (latestLog) {
+    const buyer = formatCustomerLabel(latestLog.customerEmail);
+    const assetTitle = latestLog.asset?.name || latestLog.asset?.linkName || "an asset";
+    latestText = `Latest: ${buyer} downloaded ${assetTitle}`;
+  }
 
   return {
-    stats: {
-      orders: { current: ordersCurrent, previous: ordersPrevious },
-      sales: { current: salesCurrent, previous: salesPrevious },
-      liveProducts: { current: liveProductsCurrent, previous: liveProductsPrevious },
+    hasAssets: true,
+    analytics: {
+      ordersCount,
+      salesTotal,
     },
-    products: Object.values(productsMap),
+    activity: {
+      latestText,
+      needAttentionCount,
+    },
+    assets: assetRows,
     currencyCode,
   };
 };
 
-// SVG Icon Components
 const PlusIcon = () => (
-  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     <line x1="12" y1="5" x2="12" y2="19" />
     <line x1="5" y1="12" x2="19" y2="12" />
   </svg>
 );
 
-const ImageIcon = () => (
-  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-    <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
-    <circle cx="8.5" cy="8.5" r="1.5" />
-    <polyline points="21 15 16 10 5 21" />
-  </svg>
-);
-
-const LayersIcon = () => (
-  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-    <polygon points="12 2 2 7 12 12 22 7 12 2" />
-    <polyline points="2 17 12 22 22 17" />
-    <polyline points="2 12 12 17 22 12" />
-  </svg>
-);
-
-const MusicIcon = () => (
-  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-    <path d="M9 18V5l12-2v13" />
-    <circle cx="6" cy="18" r="3" />
-    <circle cx="18" cy="16" r="3" />
-  </svg>
-);
-
 const SearchIcon = () => (
-  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     <circle cx="11" cy="11" r="8" />
     <line x1="21" y1="21" x2="16.65" y2="16.65" />
   </svg>
 );
 
-const SortIcon = () => (
-  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" style={{ marginRight: "6px" }}>
-    <path d="M7 15l5 5 5-5M7 9l5-5 5 5" />
+const BarChartIcon = () => (
+  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <line x1="18" y1="20" x2="18" y2="10" />
+    <line x1="12" y1="20" x2="12" y2="4" />
+    <line x1="6" y1="20" x2="6" y2="14" />
   </svg>
 );
 
-const ChevronLeftIcon = () => (
-  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-    <polyline points="15 18 9 12 15 6" />
+const ClockIcon = () => (
+  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <circle cx="12" cy="12" r="9" />
+    <polyline points="12 7 12 12 15 14" />
   </svg>
 );
 
 const ChevronRightIcon = () => (
-  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     <polyline points="9 18 15 12 9 6" />
   </svg>
 );
 
-// Fallback icon when product has no image — stable based on product id, not index
-const getProductFallback = (product) => {
-  const title = (product.title || "").toLowerCase();
-  if (title.includes("course") || title.includes("video") || title.includes("tutorial")) {
-    return { icon: <ImageIcon />, bgClass: styles.iconBgBlue, categoryLabel: "Digital course" };
-  }
-  if (title.includes("preset") || title.includes("motion") || title.includes("audio")) {
-    return { icon: <MusicIcon />, bgClass: styles.iconBgPurple, categoryLabel: "Preset pack" };
-  }
-  if (title.includes("template") || title.includes("ui")) {
-    return { icon: <LayersIcon />, bgClass: styles.iconBgYellow, categoryLabel: "Template pack" };
-  }
-  if (title.includes("pack") || title.includes("bundle") || title.includes("design")) {
-    return { icon: <ImageIcon />, bgClass: styles.iconBgRed, categoryLabel: "Asset bundle" };
-  }
-  // Stable fallback based on product id hash, not row index
-  const fallbacks = [
-    { icon: <ImageIcon />, bgClass: styles.iconBgBlue, categoryLabel: "Digital asset" },
-    { icon: <LayersIcon />, bgClass: styles.iconBgYellow, categoryLabel: "Template pack" },
-    { icon: <MusicIcon />, bgClass: styles.iconBgPurple, categoryLabel: "Preset pack" },
-    { icon: <ImageIcon />, bgClass: styles.iconBgRed, categoryLabel: "Asset bundle" },
-  ];
-  const hash = (product.id || "").split("").reduce((acc, c) => acc + c.charCodeAt(0), 0);
-  return fallbacks[hash % fallbacks.length];
-};
+const CheckCircleIcon = () => (
+  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <polyline points="20 6 9 17 4 12" />
+  </svg>
+);
 
 export default function Dashboard() {
-  const { stats, products, currencyCode } = useLoaderData();
-  console.log("stats", stats);
-
+  const { hasAssets, analytics, activity, assets, currencyCode } = useLoaderData();
   const navigate = useNavigate();
-
-  const [activeTab, setActiveTab] = useState("Active");
+  const [searchParams] = useSearchParams();
   const [searchQuery, setSearchQuery] = useState("");
-  const [sortOrder, setSortOrder] = useState("desc");
-  const [currentPage, setCurrentPage] = useState(1);
-  const itemsPerPage = 5;
+  const [bannerDismissed, setBannerDismissed] = useState(false);
+
+  const savedName = searchParams.get("saved");
+  const savedCount = parseInt(searchParams.get("savedCount") || "1", 10);
+  const savedLive = searchParams.get("savedLive") === "1";
 
   const formatCurrency = (amount) => {
     try {
@@ -272,260 +331,284 @@ export default function Dashboard() {
         currency: currencyCode,
         maximumFractionDigits: 0,
       }).format(amount);
-    } catch (err) {
+    } catch {
       return `${currencyCode} ${amount}`;
     }
   };
 
-  const getProgressWidths = (current, previous) => {
-    if (current === 0 && previous === 0) {
-      return { currentWidth: "0%", previousWidth: "0%" };
-    }
-    const maxVal = Math.max(current, previous);
-    return {
-      currentWidth: `${(current / maxVal) * 100}%`,
-      previousWidth: `${(previous / maxVal) * 100}%`,
-    };
-  };
+  const filteredAssets = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return assets;
+    return assets.filter(
+      (a) =>
+        a.name.toLowerCase().includes(q) ||
+        a.linkedNames.some((n) => n.toLowerCase().includes(q)),
+    );
+  }, [assets, searchQuery]);
 
-  const activeCount = useMemo(() => products.filter((p) => p.status === "Active").length, [products]);
-  const draftCount = useMemo(() => products.filter((p) => p.status === "Draft").length, [products]);
-  const archivedCount = useMemo(() => products.filter((p) => p.status === "Archived").length, [products]);
+  if (!hasAssets) {
+    return (
+      <div className={styles.pageContainer}>
+        <main className={styles.mainContent}>
+          <div className={styles.emptyDashHeader}>
+            <h1 className={styles.emptyDashTitle}>Dashboard</h1>
+            <span className={styles.libraryStatusPill}>
+              <span className={styles.libraryStatusDot} />
+              Digital Library is on
+            </span>
+          </div>
 
-  const handleTabClick = (tab) => {
-    setActiveTab(tab);
-    setCurrentPage(1);
-  };
+          <section className={styles.emptyDashCard}>
+            <div className={styles.emptyTableHeader}>
+              <span>Asset</span>
+              <span>Linked products</span>
+              <span>Access</span>
+              <span>Downloads</span>
+            </div>
 
-  const filteredProducts = useMemo(() => {
-    return products
-      .filter((product) => activeTab === "All" || product.status === activeTab)
-      .filter((product) =>
-        product.title?.toLowerCase().includes(searchQuery.toLowerCase())
-      );
-  }, [products, activeTab, searchQuery]);
+            <div className={styles.skeletonList} aria-hidden="true">
+              {EMPTY_SKELETON_ROWS.map((row, index) => (
+                <div key={index} className={styles.skeletonRow}>
+                  <div className={styles.skeletonAssetCell}>
+                    <span className={styles.skeletonThumb} />
+                    <span className={styles.skeletonBar} style={{ width: row.assetWidth }} />
+                  </div>
+                  <div className={styles.skeletonCell}>
+                    <span className={styles.skeletonBar} style={{ width: row.linkedWidth }} />
+                  </div>
+                  <div className={styles.skeletonCell}>
+                    <span className={styles.skeletonBar} style={{ width: row.accessWidth }} />
+                  </div>
+                  <div className={styles.skeletonCell}>
+                    <span className={styles.skeletonBar} style={{ width: row.downloadsWidth }} />
+                  </div>
+                </div>
+              ))}
+            </div>
 
-  const sortedProducts = useMemo(() => {
-    return [...filteredProducts].sort((a, b) => {
-      const valA = a.sales || 0;
-      const valB = b.sales || 0;
-      if (valA !== valB) return sortOrder === "desc" ? valB - valA : valA - valB;
-      const downloadsA = a.downloads || 0;
-      const downloadsB = b.downloads || 0;
-      if (downloadsA !== downloadsB) return sortOrder === "desc" ? downloadsB - downloadsA : downloadsA - downloadsB;
-      return sortOrder === "desc"
-        ? a.title.localeCompare(b.title)
-        : b.title.localeCompare(a.title);
-    });
-  }, [filteredProducts, sortOrder]);
-
-  const totalPages = Math.ceil(sortedProducts.length / itemsPerPage) || 1;
-
-  const paginatedProducts = useMemo(() => {
-    const start = (currentPage - 1) * itemsPerPage;
-    return sortedProducts.slice(start, start + itemsPerPage);
-  }, [sortedProducts, currentPage]);
-
-  const showingText = useMemo(() => {
-    const totalCount = sortedProducts.length;
-    if (totalCount === 0) return "No products";
-    if (totalCount <= itemsPerPage) return `Showing ${totalCount} of ${totalCount} products`;
-    const startItem = (currentPage - 1) * itemsPerPage + 1;
-    const endItem = Math.min(currentPage * itemsPerPage, totalCount);
-    return `Showing ${startItem}–${endItem} of ${totalCount} products`;
-  }, [sortedProducts, currentPage]);
-
-  const ordersWidths = getProgressWidths(stats.orders.current, stats.orders.previous);
-  console.log("ordersWidths", ordersWidths);
-
-  const salesWidths = getProgressWidths(stats.sales.current, stats.sales.previous);
-  const liveProductsWidths = getProgressWidths(stats.liveProducts.current, stats.liveProducts.previous);
+            <div className={styles.emptyDashCta}>
+              <button
+                type="button"
+                className={styles.emptyAddButton}
+                onClick={() => navigate(buildAppUrl("/app/add-assets", searchParams))}
+                aria-label="Add your first asset"
+              >
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <line x1="12" y1="5" x2="12" y2="19" />
+                  <line x1="5" y1="12" x2="19" y2="12" />
+                </svg>
+              </button>
+              <h2 className={styles.emptyCtaTitle}>Add your first asset</h2>
+              <p className={styles.emptyCtaSubtitle}>A file or a link you want to sell.</p>
+            </div>
+          </section>
+        </main>
+      </div>
+    );
+  }
 
   return (
     <div className={styles.pageContainer}>
       <main className={styles.mainContent}>
         {/* Header */}
-        <div className={styles.pageHeader}>
-          <div className={styles.headerLeft}>
-            <span className={styles.dashboardLabel}>Dashboard</span>
-            <h2 className={styles.pageTitle}>Welcome back, Merchant</h2>
-            <p className={styles.pageSubtitle}>Here's what's happening with your Upload Studio today.</p>
+        <div className={styles.v2Header}>
+          <div className={styles.v2HeaderLeft}>
+            <h1 className={styles.emptyDashTitle}>Dashboard</h1>
+            <span className={styles.libraryStatusPill}>
+              <span className={styles.libraryStatusDot} />
+              Digital Library is on
+            </span>
           </div>
-          <Link to="/app" className={styles.addAssetButton}>
-            <PlusIcon /> Add Asset
-          </Link>
+          <button
+            type="button"
+            className={styles.addAssetButton}
+            onClick={() => navigate(buildAppUrl("/app/add-assets", searchParams))}
+          >
+            <PlusIcon /> Add asset
+          </button>
         </div>
 
-        {/* Stats Cards */}
-        <div className={styles.statsGrid}>
-          <div className={styles.statCard}>
-            <div>
-              <div className={styles.statValue}>
-                {stats.orders.current} {stats.orders.current === 1 ? "Order" : "Orders"}
+        {/* Analytics & Activity Summary Cards */}
+        <div className={styles.summaryGrid}>
+          <button
+            type="button"
+            className={styles.summaryCard}
+            onClick={() => navigate(buildAppUrl("/app/orders", searchParams))}
+          >
+            <div className={styles.summaryCardLeft}>
+              <span className={`${styles.summaryIconBox} ${styles.summaryIconIndigo}`}>
+                <BarChartIcon />
+              </span>
+              <div className={styles.summaryText}>
+                <span className={styles.summaryTitle}>Analytics</span>
+                <span className={styles.summarySub}>
+                  {analytics.ordersCount} {analytics.ordersCount === 1 ? "order" : "orders"} ·{" "}
+                  {formatCurrency(analytics.salesTotal)} in the last 30 days
+                </span>
               </div>
-              <div className={styles.statLabel}>Total Digital Product Orders</div>
             </div>
-            <div className={styles.progressBarContainer}>
-              <div className={styles.barsWrapper}>
-                <div className={styles.barTrack}>
-                  <div className={`${styles.barFill} ${styles.currentBar}`} style={{ width: ordersWidths.currentWidth }} />
-                </div>
-                <div className={styles.barTrack}>
-                  <div className={`${styles.barFill} ${styles.previousBar}`} style={{ width: ordersWidths.previousWidth }} />
-                </div>
-              </div>
-              <span className={styles.vsLabel}>vs last month</span>
-            </div>
-          </div>
+            <span className={styles.summaryChevron}>
+              <ChevronRightIcon />
+            </span>
+          </button>
 
-          <div className={styles.statCard}>
-            <div>
-              <div className={styles.statValue}>{formatCurrency(stats.sales.current)}</div>
-              <div className={styles.statLabel}>Total Sales</div>
-            </div>
-            <div className={styles.progressBarContainer}>
-              <div className={styles.barsWrapper}>
-                <div className={styles.barTrack}>
-                  <div className={`${styles.barFill} ${styles.currentBar}`} style={{ width: salesWidths.currentWidth }} />
-                </div>
-                <div className={styles.barTrack}>
-                  <div className={`${styles.barFill} ${styles.previousBar}`} style={{ width: salesWidths.previousWidth }} />
-                </div>
+          <button
+            type="button"
+            className={styles.summaryCard}
+            onClick={() => navigate(buildAppUrl("/app/orders", searchParams))}
+          >
+            <div className={styles.summaryCardLeft}>
+              <span className={`${styles.summaryIconBox} ${styles.summaryIconAmber}`}>
+                <ClockIcon />
+              </span>
+              <div className={styles.summaryText}>
+                <span className={styles.summaryTitle}>Activity</span>
+                <span className={styles.summarySub}>{activity.latestText}</span>
               </div>
-              <span className={styles.vsLabel}>vs last month</span>
             </div>
-          </div>
-
-          <div className={styles.statCard}>
-            <div>
-              <div className={styles.statValue}>{stats.liveProducts.current}</div>
-              <div className={styles.statLabel}>Total Digital Product Live</div>
+            <div className={styles.summaryCardRight}>
+              {activity.needAttentionCount > 0 && (
+                <span className={styles.attentionPill}>
+                  {activity.needAttentionCount} need attention
+                </span>
+              )}
+              <span className={styles.summaryChevron}>
+                <ChevronRightIcon />
+              </span>
             </div>
-            <div className={styles.progressBarContainer}>
-              <div className={styles.barsWrapper}>
-                <div className={styles.barTrack}>
-                  <div className={`${styles.barFill} ${styles.currentBar}`} style={{ width: liveProductsWidths.currentWidth }} />
-                </div>
-                <div className={styles.barTrack}>
-                  <div className={`${styles.barFill} ${styles.previousBar}`} style={{ width: liveProductsWidths.previousWidth }} />
-                </div>
-              </div>
-              <span className={styles.vsLabel}>vs last month</span>
-            </div>
-          </div>
+          </button>
         </div>
 
-        {/* Products Card */}
-        <div className={styles.contentCard}>
-          {/* Tabs */}
-          <div className={styles.tabsContainer}>
-            {[
-              { label: "Active", count: activeCount },
-              { label: "Draft", count: draftCount },
-              { label: "Archived", count: archivedCount },
-              { label: "All", count: null },
-            ].map(({ label, count }) => (
-              <button
-                key={label}
-                onClick={() => handleTabClick(label)}
-                className={`${styles.tabButton} ${activeTab === label ? styles.tabButtonActive : ""}`}
-              >
-                {label}
-                {count > 0 && <span className={styles.tabBadge}>{count}</span>}
-              </button>
-            ))}
-          </div>
-
-          {/* Search + Sort */}
-          <div className={styles.searchSortRow}>
-            <div className={styles.searchWrapper}>
-              <span className={styles.searchIcon}><SearchIcon /></span>
-              <input
-                type="text"
-                placeholder="Filter products..."
-                value={searchQuery}
-                onChange={(e) => { setSearchQuery(e.target.value); setCurrentPage(1); }}
-                className={styles.searchInput}
-              />
+        {/* Saved Notification Banner */}
+        {savedName && !bannerDismissed && (
+          <div className={styles.savedBanner} role="status">
+            <div className={styles.savedBannerLeft}>
+              <span className={styles.savedBannerIcon}>
+                <CheckCircleIcon />
+              </span>
+              <p className={styles.savedBannerText}>
+                <strong>
+                  {savedCount > 1 ? `${savedCount} assets` : savedName}{" "}
+                  {savedLive ? "is live." : "saved."}
+                </strong>{" "}
+                {savedLive
+                  ? "Buyers get it right after checkout."
+                  : "Link it to a product so buyers get it after checkout."}
+              </p>
             </div>
             <button
               type="button"
-              onClick={() => setSortOrder((prev) => (prev === "desc" ? "asc" : "desc"))}
-              className={styles.sortButton}
+              className={styles.savedBannerClose}
+              onClick={() => setBannerDismissed(true)}
+              aria-label="Dismiss notification"
             >
-              <SortIcon />
-              Sort
+              ×
             </button>
           </div>
+        )}
 
-          {/* Table */}
+        {/* Assets Table Card */}
+        <section className={styles.assetsCard}>
+          <div className={styles.assetsCardHeader}>
+            <div className={styles.assetsTitleRow}>
+              <h2 className={styles.assetsCardTitle}>Assets</h2>
+              <span className={styles.assetsCount}>{assets.length}</span>
+            </div>
+            <div className={styles.assetsSearchWrap}>
+              <span className={styles.searchIcon}>
+                <SearchIcon />
+              </span>
+              <input
+                type="text"
+                placeholder="Search assets"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                className={styles.assetsSearchInput}
+              />
+            </div>
+          </div>
+
           <div className={styles.tableWrapper}>
-            <table className={styles.table}>
+            <table className={styles.v2Table}>
               <thead>
                 <tr>
-                  <th className={`${styles.th} ${styles.thProduct}`}>Product</th>
-                  <th className={`${styles.th} ${styles.thStatus}`}>Status</th>
-                  <th className={`${styles.th} ${styles.thAssets}`}>Assets</th>
-                  <th className={`${styles.th} ${styles.thSales}`}>Sales</th>
-                  <th className={`${styles.th} ${styles.thDownloads}`}>Downloads</th>
+                  <th>Asset</th>
+                  <th>Linked products</th>
+                  <th>Access</th>
+                  <th>Downloads</th>
+                  <th>Status</th>
                 </tr>
               </thead>
               <tbody>
-                {paginatedProducts.length === 0 ? (
+                {filteredAssets.length === 0 ? (
                   <tr>
                     <td colSpan={5}>
                       <div className={styles.emptyState}>
-                        <h3 className={styles.emptyStateTitle}>No products found</h3>
+                        <h3 className={styles.emptyStateTitle}>No matching assets</h3>
                         <p className={styles.emptyStateDescription}>
-                          Try adjusting your filters or add a new digital asset.
+                          Try a different search term or add a new asset.
                         </p>
                       </div>
                     </td>
                   </tr>
                 ) : (
-                  paginatedProducts.map((product) => {
-                    const { icon, bgClass, categoryLabel } = getProductFallback(product);
+                  filteredAssets.map((asset) => {
+                    const badge = getAssetBadge(asset.type, asset.name);
+                    const linkedSummary =
+                      asset.linkedCount === 0
+                        ? "Not linked yet"
+                        : asset.linkedCount === 1
+                          ? asset.linkedNames[0]
+                          : `${asset.linkedNames[0]}, +${asset.linkedCount - 1}`;
+
                     return (
-                      <tr key={product.id} className={styles.productRow}>
-                        <td className={styles.td}>
-                          <div className={styles.productColCell}>
-                            {/* Product image if available, fallback icon otherwise */}
-                            <div className={`${styles.productIconWrapper} ${!product.imageUrl ? bgClass : ""}`}>
-                              {product.imageUrl ? (
-                                <img
-                                  src={product.imageUrl}
-                                  alt={product.title}
-                                  className={styles.productImage}
-                                />
-                              ) : (
-                                icon
+                      <tr
+                        key={asset.id}
+                        className={styles.v2Row}
+                        onClick={() =>
+                          navigate(buildAppUrl(`/app/assets/${asset.assetId}`, searchParams))
+                        }
+                      >
+                        <td>
+                          <div className={styles.v2AssetCell}>
+                            <span
+                              className={`${styles.v2TypeBadge} ${
+                                styles[`v2Badge_${badge.tone}`]
+                              }`}
+                            >
+                              {badge.label}
+                            </span>
+                            <div className={styles.v2AssetInfo}>
+                              <span className={styles.v2AssetName}>{asset.name}</span>
+                              {asset.meta && (
+                                <span className={styles.v2AssetMeta}>{asset.meta}</span>
                               )}
-                            </div>
-                            <div className={styles.productDetails}>
-                              <h4 className={styles.productTitle}>{product.title}</h4>
-                              <p className={styles.productSubtitle}>
-                                {categoryLabel} &middot; {product.variantCount}{" "}
-                                {product.variantCount === 1 ? "variant" : "variants"}
-                              </p>
                             </div>
                           </div>
                         </td>
-                        <td className={styles.td}>
-                          <span className={`${styles.statusBadge} ${product.status === "Active"
-                              ? styles.statusActive
-                              : product.status === "Draft"
-                                ? styles.statusDraft
-                                : styles.statusArchived
-                            }`}>
-                            {product.status}
+                        <td>
+                          <span
+                            className={
+                              asset.linkedCount > 0
+                                ? styles.linkedText
+                                : styles.unlinkedText
+                            }
+                          >
+                            {linkedSummary}
                           </span>
                         </td>
-                        {/* Plain text — no link */}
-                        <td className={styles.td}>
-                          {product.assetCount} {product.assetCount === 1 ? "file" : "files"}
+                        <td className={styles.accessCell}>{asset.accessText}</td>
+                        <td className={styles.downloadsCell}>{asset.downloads}</td>
+                        <td>
+                          <span
+                            className={`${styles.v2StatusPill} ${
+                              asset.isLive ? styles.v2StatusLive : styles.v2StatusNotLive
+                            }`}
+                          >
+                            <span className={styles.v2StatusDot} />
+                            {asset.isLive ? "Live" : "Not live"}
+                          </span>
                         </td>
-                        <td className={styles.td}>{formatCurrency(product.sales)}</td>
-                        <td className={styles.td}>{product.downloads}</td>
                       </tr>
                     );
                   })
@@ -533,44 +616,7 @@ export default function Dashboard() {
               </tbody>
             </table>
           </div>
-
-          {/* Pagination */}
-          <div className={styles.paginationFooter}>
-            <p className={styles.showingText}>{showingText}</p>
-            {totalPages > 1 && (
-              <div className={styles.paginationControls}>
-                <button
-                  type="button"
-                  disabled={currentPage === 1}
-                  onClick={() => setCurrentPage((prev) => prev - 1)}
-                  className={styles.pageBtn}
-                  aria-label="Previous page"
-                >
-                  <ChevronLeftIcon />
-                </button>
-                {Array.from({ length: totalPages }, (_, i) => i + 1).map((page) => (
-                  <button
-                    key={page}
-                    type="button"
-                    onClick={() => setCurrentPage(page)}
-                    className={`${styles.pageBtn} ${currentPage === page ? styles.pageBtnActive : ""}`}
-                  >
-                    {page}
-                  </button>
-                ))}
-                <button
-                  type="button"
-                  disabled={currentPage === totalPages}
-                  onClick={() => setCurrentPage((prev) => prev + 1)}
-                  className={styles.pageBtn}
-                  aria-label="Next page"
-                >
-                  <ChevronRightIcon />
-                </button>
-              </div>
-            )}
-          </div>
-        </div>
+        </section>
       </main>
     </div>
   );

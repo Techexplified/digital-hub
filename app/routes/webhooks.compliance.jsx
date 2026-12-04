@@ -6,32 +6,35 @@ export const action = async ({ request }) => {
 
   switch (topic) {
     case "CUSTOMERS_DATA_REQUEST":
-      // Customer requested their data - log it, no deletion required
       console.log(`Data request for customer ${payload.customer?.email} at shop ${shop}`);
       return new Response("OK", { status: 200 });
 
     case "CUSTOMERS_REDACT":
-      // Delete customer data from your DB
+      await prisma.downloadLog.deleteMany({
+        where: {
+          shop,
+          customerEmail: payload.customer?.email,
+        },
+      });
       await prisma.downloadToken.deleteMany({
         where: {
           customerEmail: payload.customer?.email,
-          group: { shop },
+          OR: [{ asset: { shop } }, { group: { shop } }],
         },
       });
       console.log(`Redacted customer data for ${payload.customer?.email} at shop ${shop}`);
       return new Response("OK", { status: 200 });
 
     case "SHOP_REDACT":
-      // 48hrs after uninstall - delete all shop data
+      await prisma.downloadLog.deleteMany({ where: { shop } });
       await prisma.downloadToken.deleteMany({
-        where: { group: { shop } },
+        where: { OR: [{ asset: { shop } }, { group: { shop } }] },
       });
+      await prisma.assetProductLink.deleteMany({ where: { shop } });
       await prisma.asset.deleteMany({
-        where: { group: { shop } },
+        where: { OR: [{ shop }, { group: { shop } }] },
       });
-      await prisma.assetGroup.deleteMany({
-        where: { shop },
-      });
+      await prisma.assetGroup.deleteMany({ where: { shop } });
       console.log(`Redacted all data for shop ${shop}`);
       return new Response("OK", { status: 200 });
 
