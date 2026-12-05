@@ -1,16 +1,32 @@
 <style>
   .digital-vault-wrapper {
-    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-    color: #111827;
-    margin: 0 auto;
+    --dv-accent: {{ block.settings.accent_color | default: '#7c3aed' }};
+    --dv-ink: #111827;
+    --dv-muted: #6b7280;
+    --dv-line: #e5e7eb;
+
+    width: 100%;
+    max-width: 1100px;
+    margin-left: auto;
+    margin-right: auto;
+    align-self: stretch;
+    font-family: inherit;
+    color: var(--dv-ink);
     box-sizing: border-box;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
   }
 
+  .digital-vault-wrapper *,
+  .digital-vault-wrapper *::before,
+  .digital-vault-wrapper *::after {
+    box-sizing: border-box;
+  }
+
+  /* ---------- Logged-out card ---------- */
   .digital-vault-login-card {
     max-width: 480px;
-    margin: 100px auto;
+    margin: 80px auto;
     text-align: center;
     padding: 0 24px;
   }
@@ -23,19 +39,13 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    margin: 0 auto 28px;
-    transition: transform 0.3s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.3s ease;
-  }
-
-  .digital-vault-lock-badge:hover {
-    transform: scale(1.05);
-    background-color: #ede9fe;
+    margin: 0 auto 24px;
   }
 
   .digital-vault-lock-badge svg {
     width: 24px;
     height: 24px;
-    stroke: #7c3aed;
+    stroke: var(--dv-accent);
     stroke-width: 2;
     fill: none;
     stroke-linecap: round;
@@ -43,18 +53,17 @@
   }
 
   .digital-vault-login-title {
-    font-size: 32px;
-    font-weight: 800;
-    color: #111827;
+    font-size: 30px;
+    font-weight: 700;
     margin: 0 0 12px;
-    letter-spacing: -0.025em;
+    letter-spacing: -0.02em;
     line-height: 1.2;
   }
 
   .digital-vault-login-prompt {
     font-size: 15px;
     line-height: 1.6;
-    color: #6b7280;
+    color: var(--dv-muted);
     margin: 0 auto 28px;
     max-width: 360px;
   }
@@ -63,86 +72,93 @@
     display: inline-block;
     width: 100%;
     max-width: 260px;
-    background-color: #7c3aed;
+    background-color: var(--dv-accent);
     color: #ffffff !important;
     padding: 12px 24px;
     border-radius: 8px;
     text-decoration: none;
     font-weight: 600;
     font-size: 15px;
-    box-sizing: border-box;
-    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
-    transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
-    border: none;
-    cursor: pointer;
+    transition: filter 0.15s ease;
   }
 
-  .digital-vault-btn-primary:hover {
-    background-color: #6d28d9;
-    transform: translateY(-1px);
-    box-shadow: 0 4px 12px rgba(124, 58, 237, 0.2);
-  }
+  .digital-vault-btn-primary:hover { filter: brightness(0.92); }
 
-  .digital-vault-footer {
-    margin-top: 18px;
-  }
+  .digital-vault-footer { margin-top: 18px; }
 
   .digital-vault-link-secondary {
-    display: inline-block;
-    color: #7c3aed !important;
+    color: var(--dv-accent) !important;
     text-decoration: none;
-    font-weight: 550;
+    font-weight: 600;
     font-size: 14px;
-    transition: color 0.2s ease;
   }
 
-  .digital-vault-link-secondary:hover {
-    color: #6d28d9;
-    text-decoration: underline;
-  }
+  .digital-vault-link-secondary:hover { text-decoration: underline; }
 
+  /* ---------- Logged-in page ---------- */
   .digital-vault-root {
-    max-width: 860px;
-    margin: 0 auto;
-    padding: 40px 20px;
+    width: 100%;
+    padding: 40px 24px 56px;
   }
 
   .digital-vault-header {
-    margin-bottom: 32px;
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 12px 16px;
+    padding-bottom: 20px;
+    margin-bottom: 28px;
+    border-bottom: 1px solid var(--dv-line);
   }
 
   .digital-vault-title-h1 {
-    margin: 0 0 8px;
-    font-size: 30px;
-    font-weight: 800;
-    color: #111827;
-    letter-spacing: -0.025em;
+    margin: 0 0 6px;
+    font-size: clamp(26px, 4vw, 34px);
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    line-height: 1.15;
+    color: var(--dv-ink);
   }
 
   .digital-vault-subtitle {
     margin: 0;
-    color: #4b5563;
+    color: var(--dv-muted);
     font-size: 15px;
-    line-height: 1.6;
+    line-height: 1.5;
+    max-width: 60ch;
   }
+
+  .digital-vault-count {
+    display: none;
+    flex-shrink: 0;
+    background-color: #f3f0ff;
+    color: var(--dv-accent);
+    border-radius: 999px;
+    padding: 5px 14px;
+    font-size: 13px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+
+  .digital-vault-count.is-visible { display: inline-block; }
 
   .digital-vault-state-card {
     text-align: center;
-    padding: 60px 24px;
+    padding: 56px 24px;
     background-color: #ffffff;
-    border: 1px solid #e2e8f0;
-    border-radius: 16px;
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.01), 0 10px 25px -5px rgba(0, 0, 0, 0.02);
+    border: 1px solid var(--dv-line);
+    border-radius: 14px;
   }
 
   .digital-vault-state-icon {
-    font-size: 40px;
-    margin-bottom: 16px;
+    font-size: 36px;
+    margin-bottom: 14px;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 72px;
-    height: 72px;
+    width: 68px;
+    height: 68px;
     background-color: #f8fafc;
     border-radius: 50%;
   }
@@ -151,67 +167,72 @@
     margin: 0 0 8px;
     font-size: 18px;
     font-weight: 600;
-    color: #111827;
   }
 
   .digital-vault-state-message {
     margin: 0 auto;
-    color: #6b7280;
+    color: var(--dv-muted);
     font-size: 14px;
     line-height: 1.5;
     max-width: 360px;
   }
 
-  .digital-vault-error-text {
-    color: #ef4444;
-  }
+  .digital-vault-error-text { color: #dc2626; }
 
   .digital-vault-loading-spinner {
     display: inline-block;
     width: 28px;
     height: 28px;
-    border: 3px solid #e2e8f0;
+    border: 3px solid var(--dv-line);
     border-radius: 50%;
-    border-top-color: #7c3aed;
+    border-top-color: var(--dv-accent);
     animation: digital-vault-spin 0.8s linear infinite;
-    margin-bottom: 16px;
+    margin-bottom: 14px;
   }
 
   .digital-vault-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
     gap: 20px;
+    align-items: stretch;
   }
 
   .digital-vault-card {
     background: #ffffff;
-    border: 1px solid #e5e7eb;
+    border: 1px solid var(--dv-line);
     border-radius: 12px;
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05);
     overflow: hidden;
     display: flex;
     flex-direction: column;
-    height: 100%;
+    min-width: 0;
   }
 
   .digital-vault-thumbnail {
-    height: 150px;
+    height: 116px;
     display: flex;
     align-items: center;
     justify-content: center;
     position: relative;
+    background: var(--tile-bg, #f3f0ff);
+    color: var(--tile-fg, #7c3aed);
+  }
+
+  .digital-vault-thumbnail svg {
+    width: 36px;
+    height: 36px;
   }
 
   .digital-vault-updated-pill {
     position: absolute;
     top: 10px;
     right: 10px;
-    background: rgba(255, 255, 255, 0.92);
-    color: #4f46e5;
+    background: #ffffff;
+    color: var(--dv-accent);
     font-size: 11px;
     font-weight: 700;
     padding: 3px 9px;
     border-radius: 999px;
+    border: 1px solid var(--dv-line);
   }
 
   .digital-vault-card-body {
@@ -225,15 +246,15 @@
   .digital-vault-card-title {
     margin: 0;
     font-size: 16px;
-    font-weight: 700;
-    color: #111827;
+    font-weight: 600;
     line-height: 1.35;
     word-break: break-word;
+    color: var(--dv-ink);
   }
 
   .digital-vault-card-meta {
     margin: 0;
-    color: #6b7280;
+    color: var(--dv-muted);
     font-size: 13px;
     line-height: 1.45;
   }
@@ -241,9 +262,8 @@
   .digital-vault-expiry-badge {
     display: inline-flex;
     align-items: center;
-    gap: 5px;
     align-self: flex-start;
-    font-size: 11.5px;
+    font-size: 12px;
     font-weight: 600;
     padding: 4px 9px;
     border-radius: 6px;
@@ -272,15 +292,8 @@
     border-radius: 6px;
   }
 
-  .digital-vault-feedback-success {
-    background-color: #ecfdf5;
-    color: #047857;
-  }
-
-  .digital-vault-feedback-error {
-    background-color: #fef2f2;
-    color: #dc2626;
-  }
+  .digital-vault-feedback-success { background-color: #ecfdf5; color: #047857; }
+  .digital-vault-feedback-error { background-color: #fef2f2; color: #dc2626; }
 
   .digital-vault-card-button {
     display: flex;
@@ -288,23 +301,26 @@
     justify-content: center;
     gap: 7px;
     width: 100%;
-    background-color: #7c3aed;
+    margin-top: auto;
+    background-color: var(--dv-accent);
     color: #ffffff !important;
-    text-decoration: none;
     font-weight: 600;
     font-size: 14px;
-    padding: 10px 16px;
+    font-family: inherit;
+    padding: 11px 16px;
     border-radius: 8px;
     border: none;
     cursor: pointer;
-    box-sizing: border-box;
-    transition: background-color 0.2s ease, opacity 0.2s ease;
-    margin-top: auto;
-    font-family: inherit;
+    transition: filter 0.15s ease;
   }
 
-  .digital-vault-card-button:hover:not(:disabled) {
-    background-color: #6d28d9;
+  .digital-vault-card-button:hover:not(:disabled) { filter: brightness(0.92); }
+
+  .digital-vault-card-button:focus-visible,
+  .digital-vault-btn-primary:focus-visible,
+  .digital-vault-link-secondary:focus-visible {
+    outline: 2px solid var(--dv-accent);
+    outline-offset: 2px;
   }
 
   .digital-vault-card-button:disabled {
@@ -314,8 +330,6 @@
   }
 
   .digital-vault-card-button.digital-vault-btn-loading {
-    background-color: #6d28d9;
-    color: #ffffff !important;
     opacity: 0.9;
     cursor: wait;
   }
@@ -335,8 +349,16 @@
     flex-shrink: 0;
   }
 
-  @keyframes digital-vault-spin {
-    to { transform: rotate(360deg); }
+  @keyframes digital-vault-spin { to { transform: rotate(360deg); } }
+
+  @media (max-width: 600px) {
+    .digital-vault-root { padding: 28px 16px 40px; }
+    .digital-vault-grid { grid-template-columns: 1fr; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .digital-vault-loading-spinner,
+    .digital-vault-btn-spinner { animation-duration: 2s; }
   }
 </style>
 
@@ -350,15 +372,14 @@
     data-shop="{{ shop.permanent_domain }}"
   >
     <div class="digital-vault-header">
-      <h1 class="digital-vault-title-h1">
-        {{ block.settings.header_text }}
-      </h1>
-      <p class="digital-vault-subtitle">
-        {{ block.settings.subheader_text }}
-      </p>
+      <div class="digital-vault-header-text">
+        <h1 class="digital-vault-title-h1">{{ block.settings.header_text }}</h1>
+        <p class="digital-vault-subtitle">{{ block.settings.subheader_text }}</p>
+      </div>
+      <span id="vault-count" class="digital-vault-count"></span>
     </div>
 
-    <div id="vault-loading" class="digital-vault-state-card">
+    <div id="vault-loading" class="digital-vault-state-card" role="status">
       <div class="digital-vault-loading-spinner"></div>
       <p class="digital-vault-state-message">Loading your digital library...</p>
     </div>
@@ -367,20 +388,14 @@
 
     <div id="vault-empty" class="digital-vault-state-card" style="display: none;">
       <div class="digital-vault-state-icon">📦</div>
-      <h3 class="digital-vault-state-title">
-        {{ block.settings.empty_title }}
-      </h3>
-      <p class="digital-vault-state-message">
-        {{ block.settings.empty_message }}
-      </p>
+      <h3 class="digital-vault-state-title">{{ block.settings.empty_title }}</h3>
+      <p class="digital-vault-state-message">{{ block.settings.empty_message }}</p>
     </div>
 
-    <div id="vault-error" class="digital-vault-state-card" style="display: none;">
+    <div id="vault-error" class="digital-vault-state-card" style="display: none;" role="alert">
       <div class="digital-vault-state-icon">⚠️</div>
       <h3 class="digital-vault-state-title digital-vault-error-text">Error</h3>
-      <p class="digital-vault-state-message">
-        {{ block.settings.error_message }}
-      </p>
+      <p class="digital-vault-state-message">{{ block.settings.error_message }}</p>
     </div>
   </div>
 
@@ -390,15 +405,33 @@
       const list = document.getElementById('vault-product-list');
       const empty = document.getElementById('vault-empty');
       const errorEl = document.getElementById('vault-error');
+      const countEl = document.getElementById('vault-count');
       const vaultRoot = document.getElementById('digital-vault-root');
       if (!vaultRoot || !loading || !list || !empty || !errorEl) return;
 
       const customerId = vaultRoot.getAttribute('data-customer-id');
-      const gradients = [
-        'linear-gradient(135deg, #7c3aed, #a78bfa)',
-        'linear-gradient(135deg, #0ea5e9, #38bdf8)',
-        'linear-gradient(135deg, #10b981, #34d399)'
-      ];
+
+      // Tile colours by file kind: [background, icon colour]
+      const TILES = {
+        image: ['#e0f2fe', '#0284c7'],
+        pdf: ['#fee2e2', '#dc2626'],
+        archive: ['#fef3c7', '#b45309'],
+        link: ['#e0e7ff', '#4338ca'],
+        audio: ['#fce7f3', '#be185d'],
+        video: ['#dbeafe', '#1d4ed8'],
+        file: ['#f3f0ff', '#7c3aed']
+      };
+
+      const SVG_ATTR = 'viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"';
+      const ICONS = {
+        image: '<svg ' + SVG_ATTR + '><rect x="3" y="3" width="18" height="18" rx="2"></rect><circle cx="8.5" cy="8.5" r="1.5"></circle><polyline points="21 15 16 10 5 21"></polyline></svg>',
+        pdf: '<svg ' + SVG_ATTR + '><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"></path><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"></path></svg>',
+        archive: '<svg ' + SVG_ATTR + '><polyline points="21 8 21 21 3 21 3 8"></polyline><rect x="1" y="3" width="22" height="5"></rect><line x1="10" y1="12" x2="14" y2="12"></line></svg>',
+        link: '<svg ' + SVG_ATTR + '><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path></svg>',
+        audio: '<svg ' + SVG_ATTR + '><path d="M9 18V5l12-2v13"></path><circle cx="6" cy="18" r="3"></circle><circle cx="18" cy="16" r="3"></circle></svg>',
+        video: '<svg ' + SVG_ATTR + '><rect x="2" y="4" width="14" height="16" rx="2"></rect><polygon points="22 7 16 12 22 17 22 7"></polygon></svg>',
+        file: '<svg ' + SVG_ATTR + '><path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"></path><polyline points="13 2 13 9 20 9"></polyline></svg>'
+      };
 
       function formatSize(bytes) {
         if (!bytes) return '';
@@ -412,18 +445,15 @@
         return match ? match[1].toUpperCase() : 'FILE';
       }
 
-      function getThumbnailSvg(asset) {
-        const nameLower = (asset.name || '').toLowerCase();
-        if (asset.type === 'link') {
-          return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:32px;height:32px;color:#fff;"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path></svg>';
-        }
-        if (nameLower.endsWith('.pdf')) {
-          return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:32px;height:32px;color:#fff;"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"></path><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"></path></svg>';
-        }
-        if (nameLower.endsWith('.zip')) {
-          return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:32px;height:32px;color:#fff;"><polyline points="21 8 21 21 3 21 3 8"></polyline><rect x="1" y="3" width="22" height="5"></rect><line x1="10" y1="12" x2="14" y2="12"></line></svg>';
-        }
-        return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:32px;height:32px;color:#fff;"><path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"></path><polyline points="13 2 13 9 20 9"></polyline></svg>';
+      function getKind(asset) {
+        if (asset.type === 'link') return 'link';
+        const ext = getAssetExt(asset).toLowerCase();
+        if (['jpg', 'jpeg', 'png', 'gif', 'webp', 'svg', 'avif'].indexOf(ext) !== -1) return 'image';
+        if (ext === 'pdf') return 'pdf';
+        if (['zip', 'rar', '7z', 'tar', 'gz'].indexOf(ext) !== -1) return 'archive';
+        if (['mp3', 'wav', 'flac', 'aac', 'm4a'].indexOf(ext) !== -1) return 'audio';
+        if (['mp4', 'mov', 'webm', 'mkv'].indexOf(ext) !== -1) return 'video';
+        return 'file';
       }
 
       function getExpirationInfo(expiresAt, isExpired) {
@@ -439,10 +469,7 @@
         const diffMs = expiryDate.getTime() - Date.now();
 
         if (isExpired || diffMs <= 0) {
-          return {
-            status: 'expired',
-            text: 'Expired on ' + formattedDate
-          };
+          return { status: 'expired', text: 'Expired on ' + formattedDate };
         }
 
         const hoursLeft = Math.ceil(diffMs / (1000 * 60 * 60));
@@ -489,8 +516,8 @@
         if (utf8Match && utf8Match[1]) {
           try {
             return decodeURIComponent(utf8Match[1]);
-          } catch {
-            // fallback below
+          } catch (e) {
+            // fall through
           }
         }
         const plainMatch = disposition.match(/filename="([^"]+)"/i);
@@ -550,7 +577,7 @@
           const contentType = (response.headers.get('Content-Type') || '').toLowerCase();
 
           if (!response.ok || contentType.includes('text/html')) {
-            const rawText = await response.text().catch(() => '');
+            const rawText = await response.text().catch(function () { return ''; });
             const isHtml = contentType.includes('text/html') || /^\s*</.test(rawText);
             let errMsg = 'Unable to download this file right now. Please try again.';
             if (!isHtml && rawText && rawText.length < 200) {
@@ -595,9 +622,7 @@
           btn.classList.remove('digital-vault-btn-loading');
           btn.classList.add('digital-vault-btn-success');
           setButtonLabel(btn, 'check', isLink ? 'Opened' : 'Downloaded');
-          feedbackEl.textContent = isLink
-            ? 'Link opened successfully.'
-            : 'Download started successfully.';
+          feedbackEl.textContent = isLink ? 'Link opened successfully.' : 'Download started successfully.';
           feedbackEl.classList.add('digital-vault-feedback-success');
           feedbackEl.style.display = 'block';
 
@@ -609,11 +634,7 @@
               setButtonLabel(btn, null, 'Limit reached');
             } else {
               btn.disabled = false;
-              setButtonLabel(
-                btn,
-                isLink ? 'link' : 'download',
-                isLink ? 'Open Link' : 'Download'
-              );
+              setButtonLabel(btn, isLink ? 'link' : 'download', isLink ? 'Open Link' : 'Download');
             }
           }, 1800);
         } catch (err) {
@@ -638,13 +659,89 @@
             setButtonLabel(btn, null, 'Limit reached');
           } else {
             btn.disabled = false;
-            setButtonLabel(
-              btn,
-              isLink ? 'link' : 'download',
-              isLink ? 'Open Link' : 'Download'
-            );
+            setButtonLabel(btn, isLink ? 'link' : 'download', isLink ? 'Open Link' : 'Download');
           }
         }
+      }
+
+      function buildCard(entry) {
+        const download = entry.download;
+        const asset = entry.asset;
+        const kind = getKind(asset);
+        const tile = TILES[kind] || TILES.file;
+
+        const card = document.createElement('div');
+        card.className = 'digital-vault-card';
+
+        const thumb = document.createElement('div');
+        thumb.className = 'digital-vault-thumbnail';
+        thumb.style.setProperty('--tile-bg', tile[0]);
+        thumb.style.setProperty('--tile-fg', tile[1]);
+        thumb.innerHTML = ICONS[kind] || ICONS.file;
+
+        if (asset.isUpdated) {
+          const updatedPill = document.createElement('span');
+          updatedPill.className = 'digital-vault-updated-pill';
+          updatedPill.textContent = 'Updated';
+          thumb.appendChild(updatedPill);
+        }
+
+        const body = document.createElement('div');
+        body.className = 'digital-vault-card-body';
+
+        const titleEl = document.createElement('h4');
+        titleEl.className = 'digital-vault-card-title';
+        titleEl.textContent = asset.name || 'Digital Asset';
+
+        const metaEl = document.createElement('p');
+        metaEl.className = 'digital-vault-card-meta';
+        metaEl.textContent = formatMetaText(asset, download);
+
+        body.appendChild(titleEl);
+        body.appendChild(metaEl);
+
+        const expiryInfo = getExpirationInfo(download.expiresAt, download.isExpired);
+        if (expiryInfo) {
+          const expiryBadge = document.createElement('span');
+          expiryBadge.className =
+            'digital-vault-expiry-badge' +
+            (expiryInfo.status === 'expired'
+              ? ' digital-vault-expiry-expired'
+              : expiryInfo.status === 'soon'
+                ? ' digital-vault-expiry-soon'
+                : '');
+          expiryBadge.textContent = expiryInfo.text;
+          body.appendChild(expiryBadge);
+        }
+
+        const feedbackEl = document.createElement('p');
+        feedbackEl.className = 'digital-vault-feedback';
+        feedbackEl.style.display = 'none';
+        feedbackEl.setAttribute('role', 'status');
+        body.appendChild(feedbackEl);
+
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'digital-vault-card-button';
+
+        if (download.isExpired) {
+          btn.disabled = true;
+          setButtonLabel(btn, null, 'Expired');
+        } else if (download.isLimitReached) {
+          btn.disabled = true;
+          setButtonLabel(btn, null, 'Limit reached');
+        } else {
+          const isLink = asset.type === 'link';
+          setButtonLabel(btn, isLink ? 'link' : 'download', isLink ? 'Open Link' : 'Download');
+          btn.addEventListener('click', function () {
+            handleAssetAction(asset, download, btn, metaEl, feedbackEl);
+          });
+        }
+
+        body.appendChild(btn);
+        card.appendChild(thumb);
+        card.appendChild(body);
+        return card;
       }
 
       fetch('/apps/digital-hub/downloads' + (customerId ? '?logged_in_customer_id=' + encodeURIComponent(customerId) : ''))
@@ -667,114 +764,15 @@
             return;
           }
 
-          const header = document.querySelector('.digital-vault-header');
-          if (header) {
-            const h1 = header.querySelector('.digital-vault-title-h1');
-            const subtitle = header.querySelector('.digital-vault-subtitle');
-            const leftWrapper = document.createElement('div');
-            leftWrapper.style.display = 'flex';
-            leftWrapper.style.flexDirection = 'column';
-            if (h1) leftWrapper.appendChild(h1);
-            if (subtitle) leftWrapper.appendChild(subtitle);
-
-            const badge = document.createElement('div');
-            badge.style.backgroundColor = '#f3f0ff';
-            badge.style.color = '#7c3aed';
-            badge.style.borderRadius = '999px';
-            badge.style.padding = '4px 12px';
-            badge.style.fontSize = '13px';
-            badge.style.fontWeight = '600';
-            badge.style.marginBottom = '8px';
-            badge.textContent = flatItems.length + ' Product' + (flatItems.length !== 1 ? 's' : '');
-
-            header.style.display = 'flex';
-            header.style.justifyContent = 'space-between';
-            header.style.alignItems = 'flex-end';
-            header.style.flexWrap = 'wrap';
-            header.style.gap = '16px';
-            header.innerHTML = '';
-            header.appendChild(leftWrapper);
-            header.appendChild(badge);
+          if (countEl) {
+            countEl.textContent = flatItems.length + ' product' + (flatItems.length !== 1 ? 's' : '');
+            countEl.classList.add('is-visible');
           }
 
           list.className = 'digital-vault-grid';
           list.innerHTML = '';
-
-          flatItems.forEach(function (entry, assetIndex) {
-            const download = entry.download;
-            const asset = entry.asset;
-            const gradient = gradients[assetIndex % gradients.length];
-
-            const card = document.createElement('div');
-            card.className = 'digital-vault-card';
-
-            const thumb = document.createElement('div');
-            thumb.className = 'digital-vault-thumbnail';
-            thumb.style.background = gradient;
-            thumb.innerHTML = getThumbnailSvg(asset);
-
-            if (asset.isUpdated) {
-              const updatedPill = document.createElement('span');
-              updatedPill.className = 'digital-vault-updated-pill';
-              updatedPill.textContent = 'Updated';
-              thumb.appendChild(updatedPill);
-            }
-
-            const body = document.createElement('div');
-            body.className = 'digital-vault-card-body';
-
-            const titleEl = document.createElement('h4');
-            titleEl.className = 'digital-vault-card-title';
-            titleEl.textContent = asset.name || 'Digital Asset';
-
-            const metaEl = document.createElement('p');
-            metaEl.className = 'digital-vault-card-meta';
-            metaEl.textContent = formatMetaText(asset, download);
-
-            body.appendChild(titleEl);
-            body.appendChild(metaEl);
-
-            const expiryInfo = getExpirationInfo(download.expiresAt, download.isExpired);
-            if (expiryInfo) {
-              const expiryBadge = document.createElement('span');
-              expiryBadge.className =
-                'digital-vault-expiry-badge' +
-                (expiryInfo.status === 'expired'
-                  ? ' digital-vault-expiry-expired'
-                  : expiryInfo.status === 'soon'
-                    ? ' digital-vault-expiry-soon'
-                    : '');
-              expiryBadge.textContent = expiryInfo.text;
-              body.appendChild(expiryBadge);
-            }
-
-            const feedbackEl = document.createElement('p');
-            feedbackEl.className = 'digital-vault-feedback';
-            feedbackEl.style.display = 'none';
-            body.appendChild(feedbackEl);
-
-            const btn = document.createElement('button');
-            btn.type = 'button';
-            btn.className = 'digital-vault-card-button';
-
-            if (download.isExpired) {
-              btn.disabled = true;
-              setButtonLabel(btn, null, 'Expired');
-            } else if (download.isLimitReached) {
-              btn.disabled = true;
-              setButtonLabel(btn, null, 'Limit reached');
-            } else {
-              const isLink = asset.type === 'link';
-              setButtonLabel(btn, isLink ? 'link' : 'download', isLink ? 'Open Link' : 'Download');
-              btn.addEventListener('click', function () {
-                handleAssetAction(asset, download, btn, metaEl, feedbackEl);
-              });
-            }
-
-            body.appendChild(btn);
-            card.appendChild(thumb);
-            card.appendChild(body);
-            list.appendChild(card);
+          flatItems.forEach(function (entry) {
+            list.appendChild(buildCard(entry));
           });
 
           list.style.display = 'grid';
@@ -790,17 +788,13 @@
 {% else %}
   <div class="digital-vault-login-card">
     <div class="digital-vault-lock-badge">
-      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true">
         <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
         <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
       </svg>
     </div>
-    <h2 class="digital-vault-login-title">
-      {{ block.settings.login_title }}
-    </h2>
-    <p class="digital-vault-login-prompt">
-      {{ block.settings.login_prompt }}
-    </p>
+    <h2 class="digital-vault-login-title">{{ block.settings.login_title }}</h2>
+    <p class="digital-vault-login-prompt">{{ block.settings.login_prompt }}</p>
     <a href="{{ routes.account_login_url }}?return_url={{ request.path | url_encode }}" class="digital-vault-btn-primary">
       Log in
     </a>
@@ -829,6 +823,12 @@
       "id": "subheader_text",
       "label": "Subheader",
       "default": "Access all your purchased digital products in one place."
+    },
+    {
+      "type": "color",
+      "id": "accent_color",
+      "label": "Accent color",
+      "default": "#7c3aed"
     },
     {
       "type": "text",
