@@ -455,7 +455,7 @@ export default function Dashboard() {
           <button
             type="button"
             className={styles.summaryCard}
-            onClick={() => navigate(buildAppUrl("/app/orders", searchParams))}
+            onClick={() => navigate(buildAppUrl("/app/activity", searchParams))}
           >
             <div className={styles.summaryCardLeft}>
               <span className={`${styles.summaryIconBox} ${styles.summaryIconAmber}`}>

@@ -49,6 +49,32 @@ const formatRelativeTime = (isoDate) => {
   return `Added ${new Date(isoDate).toLocaleDateString()}`;
 };
 
+const formatActivityTime = (isoDate) => {
+  const date = new Date(isoDate);
+  const seconds = Math.max(0, Math.floor((Date.now() - date.getTime()) / 1000));
+  if (seconds < 60) return "Just now";
+  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ago`;
+  if (seconds < 86400) return `${Math.floor(seconds / 3600)}h ago`;
+  if (seconds < 604800) return `${Math.floor(seconds / 86400)}d ago`;
+  return date.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+};
+
+const buyerLabel = (email) => {
+  if (!email || email === "Buyer") return "A buyer";
+  return email;
+};
+
+const buyerInitials = (email) => {
+  const name = buyerLabel(email).split("@")[0].replace(/[._-]+/g, " ").trim();
+  const parts = name.split(/\s+/).filter(Boolean);
+  return (parts.length > 1 ? `${parts[0][0]}${parts[1][0]}` : (parts[0] || "B").slice(0, 2)).toUpperCase();
+};
+
+const displayOrderId = (orderId) => {
+  if (!orderId) return "Order unavailable";
+  return String(orderId).startsWith("#") ? `Order ${orderId}` : `Order #${orderId}`;
+};
+
 const extractHost = (rawUrl) => {
   if (!rawUrl) return "";
   try {
@@ -135,6 +161,9 @@ export const loader = async ({ request, params }) => {
           },
           orderBy: { downloadedAt: "desc" },
           take: 20,
+        },
+        _count: {
+          select: { downloadLogs: true },
         },
       },
     }),
@@ -257,6 +286,7 @@ export const loader = async ({ request, params }) => {
         orderId: log.orderId,
         downloadedAt: log.downloadedAt.toISOString(),
       })),
+      totalDownloads: asset._count.downloadLogs,
     },
     products,
     currencyCode,
@@ -544,6 +574,9 @@ export default function AssetDetail() {
 
   const activeFileName = pendingFile ? pendingFile.name : asset.fileName;
   const activeSize = pendingFile ? pendingFile.size : asset.size;
+  const recentBuyerCount = new Set(
+    asset.downloadLogs.map((log) => log.customerEmail).filter((email) => email && email !== "Buyer"),
+  ).size;
 
   const metaParts = [];
   if (asset.type === "link") {
@@ -731,6 +764,7 @@ export default function AssetDetail() {
           type="button"
           className={styles.breadcrumbBtn}
           onClick={() => navigate(buildAppUrl("/app/dashboard", searchParams))}
+          aria-label="Back to dashboard"
         >
           <BackIcon />
           <span>Dashboard</span>
@@ -1027,7 +1061,16 @@ export default function AssetDetail() {
 
             {/* Activity Card */}
             <section className={styles.card}>
-              <h2 className={styles.cardTitle}>Activity</h2>
+              <div className={styles.cardHeaderBetween}>
+                <div>
+                  <h2 className={styles.cardTitle}>Download activity</h2>
+                  <p className={styles.activitySummary}>
+                    {asset.totalDownloads} {asset.totalDownloads === 1 ? "download" : "downloads"} total
+                    {recentBuyerCount > 0 ? ` · ${recentBuyerCount} recent ${recentBuyerCount === 1 ? "buyer" : "buyers"}` : ""}
+                  </p>
+                </div>
+                {asset.downloadLogs.length > 0 && <span className={styles.activityCount}>Recent</span>}
+              </div>
               {asset.downloadLogs.length === 0 ? (
                 <p className={styles.emptyActivityText}>
                   No downloads yet. You&apos;ll see each one here.
@@ -1036,10 +1079,19 @@ export default function AssetDetail() {
                 <div className={styles.activityList}>
                   {asset.downloadLogs.map((log) => (
                     <div key={log.id} className={styles.activityRow}>
-                      <span className={styles.activityBuyer}>{log.customerEmail}</span>
-                      <span className={styles.activityTime}>
-                        {new Date(log.downloadedAt).toLocaleString()}
-                      </span>
+                      <span className={styles.activityAvatar}>{buyerInitials(log.customerEmail)}</span>
+                      <div className={styles.activityDetails}>
+                        <span className={styles.activityBuyer}>{buyerLabel(log.customerEmail)}</span>
+                        <span className={styles.activityOrder}>{displayOrderId(log.orderId)} · Downloaded</span>
+                      </div>
+                      <time
+                        className={styles.activityTime}
+                        dateTime={log.downloadedAt}
+                        title={new Date(log.downloadedAt).toLocaleString()}
+                        suppressHydrationWarning
+                      >
+                        {formatActivityTime(log.downloadedAt)}
+                      </time>
                     </div>
                   ))}
                 </div>
