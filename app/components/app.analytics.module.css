@@ -1,0 +1,46 @@
+.page { min-height: 100vh; background: #f6f6f8; color: #202032; font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+.main { max-width: 1180px; margin: 0 auto; padding: 30px 24px 42px; }
+.header { display: flex; align-items: center; justify-content: space-between; gap: 18px; margin-bottom: 25px; }
+.titleGroup { display: flex; align-items: center; gap: 10px; }
+.header h1 { margin: 0; font-size: 25px; letter-spacing: -0.04em; }
+.backButton { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; padding: 0; border: 1px solid #dfdfe8; border-radius: 8px; color: #48495b; background: #fff; cursor: pointer; }
+.backButton:hover { border-color: #bdbdcc; background: #f9f9fc; }
+.backButton:focus-visible { outline: 2px solid #5445d4; outline-offset: 2px; }
+.backButton svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 2.2; }
+.rangeTabs { display: flex; padding: 3px; background: #ececf3; border-radius: 10px; }
+.rangeTab, .activeTab { border: 0; border-radius: 7px; padding: 9px 14px; color: #55566b; background: transparent; font: 600 12px inherit; cursor: pointer; }
+.activeTab { color: #252638; background: #fff; box-shadow: 0 1px 3px #19193313; }
+.metricGrid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 15px; margin-bottom: 16px; }
+.metricCard, .chartCard, .topAssetsCard, .usageCard { border: 1px solid #e6e5ec; border-radius: 14px; background: #fff; box-shadow: 0 2px 5px #27254108; }
+.metricCard { display: flex; min-height: 112px; padding: 18px; flex-direction: column; align-items: flex-start; }
+.metricCard > span { color: #616276; font-size: 12px; font-weight: 600; }
+.metricCard strong { margin: 4px 0 7px; font-size: 25px; line-height: 1; letter-spacing: -0.05em; }
+.metricCard small { border-radius: 20px; padding: 4px 8px; font-size: 10px; font-weight: 700; }
+.positive { color: #118150; background: #e8f8ef; }
+.negative { color: #bd3d42; background: #fff0f0; }
+.warning { color: #ac5917; background: #fff3e3; }
+.chartCard { padding: 18px 20px 12px; margin-bottom: 16px; }
+.cardHeading { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
+.cardHeading h2 { margin: 0; font-size: 14px; letter-spacing: -0.02em; }
+.cardHeading span { color: #6e6f80; font-size: 11px; }
+.chart { height: 142px; display: flex; flex-direction: column; justify-content: flex-end; padding-top: 17px; }
+.bars { flex: 1; display: flex; align-items: flex-end; gap: clamp(4px, 2.1vw, 28px); padding: 0 27px 1px; border-bottom: 2px solid #e8e7ef; }
+.barSlot { position: relative; display: flex; flex: 1; height: 100%; align-items: flex-end; justify-content: center; }
+.bar, .currentBar { min-width: 9px; max-width: 17px; width: 70%; min-height: 3px; border-radius: 5px 5px 2px 2px; background: #a2b2fc; transition: height .2s ease; }
+.currentBar { background: #4c3dd2; }
+.chartAxis { display: flex; justify-content: space-between; padding-top: 9px; color: #696a7d; font-size: 10px; }
+.bottomGrid { display: grid; grid-template-columns: 1.65fr .9fr; gap: 16px; }
+.topAssetsCard, .usageCard { min-height: 138px; padding: 18px 20px; }
+.assetList { margin-top: 13px; display: flex; flex-direction: column; gap: 11px; }
+.assetRow { display: grid; grid-template-columns: 32px minmax(90px, 1fr) minmax(45px, 1.1fr) auto; align-items: center; gap: 9px; }
+.assetBadge { display: flex; align-items: center; justify-content: center; width: 30px; height: 25px; border-radius: 7px; color: #5946c8; background: #ecebff; font-size: 8px; font-weight: 800; }
+.assetName { overflow: hidden; color: #313144; font-size: 12px; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
+.assetTrack { height: 4px; overflow: hidden; border-radius: 8px; background: #eeeeF7; }
+.assetTrack i { display: block; height: 100%; border-radius: inherit; background: #5041d4; }
+.assetRow strong { color: #292a3c; font-size: 10px; white-space: nowrap; }
+.usageList { margin: 12px 0 0; }
+.usageList div { display: flex; justify-content: space-between; gap: 10px; padding: 4px 0; }
+.usageList dt { color: #6c6d80; font-size: 11px; }
+.usageList dd { margin: 0; color: #2c2d3e; font-size: 11px; font-weight: 700; }
+.emptyText { margin: 31px 0; color: #6c6d80; font-size: 12px; text-align: center; }
+@media (max-width: 760px) { .main { padding: 22px 15px; } .header { align-items: flex-start; flex-direction: column; } .metricGrid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .bottomGrid { grid-template-columns: 1fr; } .bars { gap: 5px; padding: 0 8px 1px; } .assetRow { grid-template-columns: 30px minmax(75px, 1fr) 70px; } .assetTrack { display: none; } }
