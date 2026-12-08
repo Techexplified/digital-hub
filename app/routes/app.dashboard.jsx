@@ -70,7 +70,7 @@ export const loader = async ({ request }) => {
 
   const cachedCurrency = currencyCache.get(shop);
 
-  const [v2Assets, v1Groups, settings, recentTokens, latestLog, shopCurrency] =
+  const [v2Assets, v1Groups, settings, recentTokens, latestLog, shopCurrency, assetDownloadCounts] =
     await Promise.all([
       prisma.asset.findMany({
         where: { shop },
@@ -91,11 +91,6 @@ export const loader = async ({ request }) => {
               productTitle: true,
             },
           },
-          downloadTokens: {
-            select: {
-              downloadCount: true,
-            },
-          },
         },
         orderBy: { createdAt: "desc" },
       }),
@@ -113,11 +108,6 @@ export const loader = async ({ request }) => {
               linkName: true,
               size: true,
               url: true,
-            },
-          },
-          downloadTokens: {
-            select: {
-              downloadCount: true,
             },
           },
         },
@@ -161,6 +151,11 @@ export const loader = async ({ request }) => {
               return code;
             })
             .catch(() => "USD"),
+      prisma.downloadLog.groupBy({
+        by: ["assetId"],
+        where: { shop, assetId: { not: null } },
+        _count: { _all: true },
+      }),
     ]);
 
   const v1AssetsCount = v1Groups.reduce((sum, g) => sum + (g.assets?.length || 0), 0);
@@ -181,6 +176,7 @@ export const loader = async ({ request }) => {
   const defaultMax = settings?.defaultMaxDownloads !== undefined ? settings.defaultMaxDownloads : 5;
   const defaultExpiry = settings?.defaultExpiryDays ?? null;
   const tenMinutesAgo = Date.now() - 10 * 60 * 1000;
+  const downloadsByAsset = new Map(assetDownloadCounts.map(({ assetId, _count }) => [assetId, _count._all]));
 
   const assetRows = [];
 
@@ -195,10 +191,7 @@ export const loader = async ({ request }) => {
     const mode = asset.accessMode === "custom" ? "custom" : "default";
     const effectiveMax = mode === "custom" ? asset.maxDownloads : defaultMax;
     const effectiveExpiry = mode === "custom" ? asset.expiryDays : defaultExpiry;
-    const downloads = (asset.downloadTokens || []).reduce(
-      (sum, t) => sum + (t.downloadCount || 0),
-      0,
-    );
+    const downloads = downloadsByAsset.get(asset.id) || 0;
 
     const isJustAdded = asset.createdAt && new Date(asset.createdAt).getTime() >= tenMinutesAgo;
     const sizeText = formatBytes(asset.size);
@@ -222,10 +215,6 @@ export const loader = async ({ request }) => {
   }
 
   for (const group of v1Groups) {
-    const groupDownloads = (group.downloadTokens || []).reduce(
-      (sum, t) => sum + (t.downloadCount || 0),
-      0,
-    );
     for (const asset of group.assets || []) {
       const isLive = Boolean(group.productId);
       assetRows.push({
@@ -237,7 +226,7 @@ export const loader = async ({ request }) => {
         linkedNames: isLive ? ["Linked product"] : [],
         linkedCount: isLive ? 1 : 0,
         accessText: formatAccessLabel("custom", group.accessLimit ?? null, 7),
-        downloads: groupDownloads,
+        downloads: downloadsByAsset.get(asset.id) || 0,
         isLive,
       });
     }

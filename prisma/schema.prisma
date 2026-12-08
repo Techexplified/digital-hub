@@ -146,6 +146,9 @@ model ShopSettings {
   shop                String   @unique
   portalHeaderText    String   @default("My Digital Vault")
   loginPromptMessage  String   @default("Please log in to your customer account to access and download your purchased files.")
+  welcomeMessage      String   @default("Thanks for your purchase. Everything you've bought lives here.") @map("welcome_message")
+  accentColor         String   @default("#4f3de0") @map("accent_color")
+  libraryLayout       String   @default("cards") @map("library_layout")
   defaultMaxDownloads Int?     @default(5) @map("default_max_downloads")
   defaultExpiryDays   Int?     @map("default_expiry_days")
   createdAt           DateTime @default(now())

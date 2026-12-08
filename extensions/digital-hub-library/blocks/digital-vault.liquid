@@ -6,7 +6,8 @@
     --dv-line: #e5e7eb;
 
     width: 100%;
-    max-width: 1100px;
+    max-width: none;
+    min-width: min(720px, calc(100vw - 32px));
     margin-left: auto;
     margin-right: auto;
     align-self: stretch;
@@ -190,12 +191,71 @@
     margin-bottom: 14px;
   }
 
+  /* Cards sit side by side in a row and wrap onto the next row when full.
+     On small screens the row becomes a horizontal swipe strip (see media query). */
   .digital-vault-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
     gap: 20px;
     align-items: stretch;
   }
+
+  .digital-vault-grid[data-layout="list"] {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .digital-vault-grid[data-layout="list"] > .digital-vault-card {
+    min-height: 126px;
+    flex-direction: row;
+  }
+
+  .digital-vault-grid[data-layout="list"] .digital-vault-thumbnail {
+    flex: 0 0 150px;
+    height: auto;
+    min-height: 126px;
+  }
+
+  .digital-vault-grid[data-layout="list"] .digital-vault-card-body {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(130px, .55fr);
+    grid-template-rows: auto auto 1fr;
+    align-items: center;
+    flex: 1;
+    gap: 5px 14px;
+    padding: 12px 16px;
+  }
+
+  .digital-vault-grid[data-layout="list"] .digital-vault-card-body-no-expiry {
+    grid-template-rows: auto auto;
+    align-content: center;
+  }
+
+  .digital-vault-grid[data-layout="list"] .digital-vault-card-body-no-expiry .digital-vault-expiry-slot {
+    display: none;
+  }
+
+  .digital-vault-grid[data-layout="list"] .digital-vault-card-title,
+  .digital-vault-grid[data-layout="list"] .digital-vault-card-meta,
+  .digital-vault-grid[data-layout="list"] .digital-vault-expiry-slot {
+    grid-column: 1;
+    min-height: 0;
+  }
+
+  .digital-vault-grid[data-layout="list"] .digital-vault-card-button {
+    grid-column: 2;
+    grid-row: 1 / span 3;
+  }
+
+  .digital-vault-grid[data-layout="list"] .digital-vault-card-body-no-expiry .digital-vault-card-button {
+    grid-row: 1 / span 2;
+  }
+
+  .digital-vault-grid[data-layout="list"] .digital-vault-feedback {
+    grid-column: 1 / -1;
+  }
+
+
 
   .digital-vault-card {
     background: #ffffff;
@@ -248,8 +308,15 @@
     font-size: 16px;
     font-weight: 600;
     line-height: 1.35;
+    min-height: 2.7em;
     word-break: break-word;
     color: var(--dv-ink);
+  }
+
+  .digital-vault-expiry-slot {
+    min-height: 28px;
+    display: flex;
+    align-items: flex-start;
   }
 
   .digital-vault-card-meta {
@@ -285,11 +352,18 @@
   }
 
   .digital-vault-feedback {
+    display: inline-flex;
+    width: fit-content;
+    max-width: min(100%, 360px);
+    align-items: center;
+    justify-self: start;
     font-size: 12px;
     line-height: 1.35;
     margin: 0;
     padding: 6px 9px;
     border-radius: 6px;
+    overflow-wrap: anywhere;
+    box-sizing: border-box;
   }
 
   .digital-vault-feedback-success { background-color: #ecfdf5; color: #047857; }
@@ -353,7 +427,42 @@
 
   @media (max-width: 600px) {
     .digital-vault-root { padding: 28px 16px 40px; }
-    .digital-vault-grid { grid-template-columns: 1fr; }
+    .digital-vault-wrapper { min-width: 0; }
+    .digital-vault-grid {
+      display: flex !important;
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      scroll-snap-type: x mandatory;
+      -webkit-overflow-scrolling: touch;
+      padding-bottom: 8px;
+      margin-right: -16px;
+      padding-right: 16px;
+    }
+    .digital-vault-grid > .digital-vault-card {
+      flex: 0 0 min(260px, 78vw);
+      width: min(260px, 78vw);
+      scroll-snap-align: start;
+    }
+    .digital-vault-grid[data-layout="list"] {
+      display: flex !important;
+      flex-direction: column;
+      overflow: visible;
+      margin-right: 0;
+      padding-right: 0;
+    }
+    .digital-vault-grid[data-layout="list"] > .digital-vault-card {
+      flex: initial;
+      width: 100%;
+      flex-direction: column;
+    }
+    .digital-vault-grid[data-layout="list"] .digital-vault-thumbnail {
+      flex: initial;
+      height: 96px;
+      min-height: 96px;
+    }
+    .digital-vault-grid[data-layout="list"] .digital-vault-card-body {
+      display: flex;
+    }
   }
 
   @media (prefers-reduced-motion: reduce) {
@@ -410,6 +519,48 @@
       if (!vaultRoot || !loading || !list || !empty || !errorEl) return;
 
       const customerId = vaultRoot.getAttribute('data-customer-id');
+      const titleEl = vaultRoot.querySelector('.digital-vault-title-h1');
+      const subtitleEl = vaultRoot.querySelector('.digital-vault-subtitle');
+
+      // Many themes wrap app blocks in a narrow, left-aligned container.
+      // Measure where the block sits and stretch it across the screen
+      // (centered, up to 1600px) so the cards use the empty space.
+      const wrapper = vaultRoot.closest('.digital-vault-wrapper');
+      let savedLayout = 'list';
+
+      fetch('/apps/digital-hub/settings', { credentials: 'same-origin' })
+        .then(function (response) { return response.ok ? response.json() : null; })
+        .then(function (settings) {
+          if (!settings) return;
+          if (settings.portalHeaderText && titleEl) titleEl.textContent = settings.portalHeaderText;
+          if (settings.welcomeMessage && subtitleEl) subtitleEl.textContent = settings.welcomeMessage;
+          if (settings.accentColor && /^#[0-9a-f]{6}$/i.test(settings.accentColor) && wrapper) {
+            wrapper.style.setProperty('--dv-accent', settings.accentColor);
+          }
+          savedLayout = settings.libraryLayout === 'cards' ? 'cards' : 'list';
+          if (list.classList.contains('digital-vault-grid')) {
+            list.dataset.layout = savedLayout;
+            list.style.display = savedLayout === 'list' ? 'flex' : 'grid';
+          }
+        })
+        .catch(function () {});
+      function fitToViewport() {
+        if (!wrapper) return;
+        wrapper.style.width = '';
+        wrapper.style.marginLeft = '';
+        wrapper.style.marginRight = '';
+        if (window.innerWidth <= 600) return;
+        const vw = document.documentElement.clientWidth;
+        const target = Math.min(vw - 48, 1600);
+        const left = wrapper.getBoundingClientRect().left;
+        wrapper.style.width = target + 'px';
+        wrapper.style.minWidth = '0';
+        wrapper.style.maxWidth = 'none';
+        wrapper.style.marginLeft = ((vw - target) / 2 - left) + 'px';
+        wrapper.style.marginRight = '0';
+      }
+      fitToViewport();
+      window.addEventListener('resize', fitToViewport);
 
       // Tile colours by file kind: [background, icon colour]
       const TILES = {
@@ -700,7 +851,12 @@
         body.appendChild(titleEl);
         body.appendChild(metaEl);
 
+        const expirySlot = document.createElement('div');
+        expirySlot.className = 'digital-vault-expiry-slot';
+        body.appendChild(expirySlot);
+
         const expiryInfo = getExpirationInfo(download.expiresAt, download.isExpired);
+        if (!expiryInfo) body.classList.add('digital-vault-card-body-no-expiry');
         if (expiryInfo) {
           const expiryBadge = document.createElement('span');
           expiryBadge.className =
@@ -711,7 +867,7 @@
                 ? ' digital-vault-expiry-soon'
                 : '');
           expiryBadge.textContent = expiryInfo.text;
-          body.appendChild(expiryBadge);
+          expirySlot.appendChild(expiryBadge);
         }
 
         const feedbackEl = document.createElement('p');
@@ -770,12 +926,13 @@
           }
 
           list.className = 'digital-vault-grid';
+          list.dataset.layout = savedLayout;
           list.innerHTML = '';
           flatItems.forEach(function (entry) {
             list.appendChild(buildCard(entry));
           });
 
-          list.style.display = 'grid';
+          list.style.display = savedLayout === 'list' ? 'flex' : 'grid';
           loading.style.display = 'none';
         })
         .catch(function (err) {
@@ -804,6 +961,25 @@
       </a>
     </div>
   </div>
+  <script>
+    (function () {
+      var wrapper = document.currentScript && document.currentScript.closest('.digital-vault-wrapper');
+      if (!wrapper) return;
+      fetch('/apps/digital-hub/settings', { credentials: 'same-origin' })
+        .then(function (response) { return response.ok ? response.json() : null; })
+        .then(function (settings) {
+          if (!settings) return;
+          if (settings.accentColor && /^#[0-9a-f]{6}$/i.test(settings.accentColor)) {
+            wrapper.style.setProperty('--dv-accent', settings.accentColor);
+          }
+          var title = wrapper.querySelector('.digital-vault-login-title');
+          var prompt = wrapper.querySelector('.digital-vault-login-prompt');
+          if (settings.portalHeaderText && title) title.textContent = settings.portalHeaderText;
+          if (settings.welcomeMessage && prompt) prompt.textContent = settings.welcomeMessage;
+        })
+        .catch(function () {});
+    })();
+  </script>
 {% endif %}
 </div>
 
@@ -828,7 +1004,7 @@
       "type": "color",
       "id": "accent_color",
       "label": "Accent color",
-      "default": "#7c3aed"
+      "default": "#6a62e7ff"
     },
     {
       "type": "text",

@@ -58,7 +58,7 @@ export const loader = async ({ request }) => {
         orderId: true,
         customerEmail: true,
         downloadedAt: true,
-        asset: { select: { name: true, linkName: true } },
+        asset: { select: { id: true, name: true, linkName: true } },
         token: { select: { downloadCount: true, maxDownloads: true, expiresAt: true } },
       },
     }),
@@ -76,7 +76,7 @@ export const loader = async ({ request }) => {
         expiresAt: true,
         saleAmount: true,
         currency: true,
-        asset: { select: { name: true, linkName: true } },
+        asset: { select: { id: true, name: true, linkName: true } },
         group: { select: { accessLimit: true } },
       },
     }),
@@ -139,6 +139,7 @@ export const loader = async ({ request }) => {
         occurredAt: latestLog?.downloadedAt || token.createdAt || now,
         avatar: initials(buyer),
         avatarTone: "amber",
+        buyer,
         subject,
         title: expired
           ? `${buyer}'s access expired for ${subject}`
@@ -146,8 +147,9 @@ export const loader = async ({ request }) => {
         detail: expired
           ? `Order ${formatOrder(token.orderId)} · access has expired`
           : `Order ${formatOrder(token.orderId)} · ${limit} of ${limit} used`,
-        canReset: !expired,
+        canReset: !expired && Boolean(token.asset?.id),
         tokenId: token.id,
+        assetId: token.asset?.id ?? null,
       };
     });
 
@@ -167,25 +169,48 @@ export const action = async ({ request }) => {
   }
 
   const tokenId = Number(formData.get("tokenId"));
-  if (!Number.isInteger(tokenId) || tokenId < 1) {
-    return Response.json({ success: false, error: "Invalid download token" }, { status: 400 });
+  const assetId = Number(formData.get("assetId"));
+  if (!Number.isInteger(tokenId) || tokenId < 1 || !Number.isInteger(assetId) || assetId < 1) {
+    return Response.json({ success: false, error: "Select a valid user download and asset." }, { status: 400 });
   }
 
   const token = await prisma.downloadToken.findFirst({
-    where: { id: tokenId, ...tokenScope(session.shop) },
-    select: { id: true },
+    where: { id: tokenId, assetId, asset: { shop: session.shop } },
+    select: {
+      id: true,
+      downloadCount: true,
+      maxDownloads: true,
+      expiresAt: true,
+      group: { select: { accessLimit: true } },
+    },
   });
 
   if (!token) {
     return Response.json({ success: false, error: "Download token not found" }, { status: 404 });
   }
 
-  await prisma.downloadToken.update({
-    where: { id: token.id },
+  const limit = effectiveLimit(token);
+  if (limit == null || token.downloadCount < limit || (token.expiresAt && token.expiresAt <= new Date())) {
+    return Response.json({ success: false, error: "This download limit is no longer eligible for reset." }, { status: 409 });
+  }
+
+  const reset = await prisma.downloadToken.updateMany({
+    where: {
+      id: token.id,
+      AND: [
+        { assetId, asset: { shop: session.shop } },
+        { downloadCount: { gte: limit } },
+        { OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] },
+      ],
+    },
     data: { downloadCount: 0 },
   });
 
-  return Response.json({ success: true, tokenId });
+  if (reset.count !== 1) {
+    return Response.json({ success: false, error: "This download limit changed before it could be reset." }, { status: 409 });
+  }
+
+  return Response.json({ success: true, tokenId: token.id, assetId });
 };
 
 const timeAgo = (value) => {
@@ -221,10 +246,11 @@ export default function Activity() {
     [events, filter],
   );
 
-  const resetLimit = (tokenId) => {
+  const resetLimit = (tokenId, assetId) => {
     const formData = new FormData();
     formData.set("intent", "reset_limit");
     formData.set("tokenId", String(tokenId));
+    formData.set("assetId", String(assetId));
     fetcher.submit(formData, { method: "post" });
   };
 
@@ -268,6 +294,8 @@ export default function Activity() {
 
         <section className={styles.feed} aria-live="polite">
           <h2>Today</h2>
+          {fetcher.data?.success && <p className={styles.resetNotice} role="status">Download limit reset. Activity is up to date.</p>}
+          {fetcher.data?.error && <p className={styles.resetError} role="alert">{fetcher.data.error}</p>}
           {filteredEvents.length === 0 ? (
             <div className={styles.emptyState}>No {filter === "all" ? "activity" : filter} to show yet.</div>
           ) : (
@@ -285,10 +313,11 @@ export default function Activity() {
                     <button
                       type="button"
                       className={styles.resetButton}
-                      onClick={() => resetLimit(event.tokenId)}
+                      onClick={() => resetLimit(event.tokenId, event.assetId)}
                       disabled={fetcher.state !== "idle"}
+                      aria-label={`Reset download limit for ${event.buyer}`}
                     >
-                      Reset limit
+                      Reset Limit
                     </button>
                   )}
                   <time dateTime={new Date(event.occurredAt).toISOString()} suppressHydrationWarning>

@@ -57,6 +57,9 @@
 .tab:focus-visible, .activeTab:focus-visible, .resetButton:focus-visible { outline: 2px solid #4d33d8; outline-offset: 2px; }
 
 .feed h2 { margin: 0 0 8px; color: #8a8b9c; font-size: 11px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; }
+.resetNotice, .resetError { margin: 0 0 10px; padding: 9px 12px; border-radius: 8px; font-size: 12px; line-height: 1.4; }
+.resetNotice { color: #087b4e; background: #e9f8f0; }
+.resetError { color: #b42318; background: #fff0ef; }
 
 .eventList {
   overflow: hidden;

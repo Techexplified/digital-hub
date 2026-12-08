@@ -208,6 +208,19 @@
     gap: 12px;
   }
 
+  .dh-embed-list.dh-layout-cards {
+    display: grid;
+    /* The drawer is narrow by design, so cards stay full width inside it. */
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .dh-embed-welcome {
+    color: var(--dh-muted);
+    font-size: 12px;
+    line-height: 1.45;
+    margin: 0 0 12px;
+  }
+
   .dh-embed-item {
     border: 1px solid var(--dh-line);
     border-radius: 12px;
@@ -227,6 +240,7 @@
 
   .dh-embed-item-left {
     display: flex;
+    flex: 1 1 auto;
     align-items: center;
     gap: 12px;
     min-width: 0;
@@ -253,14 +267,15 @@
   .dh-embed-badge.dh-img { background: #e0f2fe; color: #0284c7; }
   .dh-embed-badge.dh-zip { background: #fef3c7; color: #b45309; }
 
-  .dh-embed-item-info { min-width: 0; }
+  .dh-embed-item-info { flex: 1 1 auto; min-width: 0; }
 
   .dh-embed-item-name {
     font-size: 14px;
     font-weight: 600;
     color: var(--dh-ink);
     margin: 0 0 3px;
-    word-break: break-word;
+    overflow-wrap: anywhere;
+    word-break: normal;
     display: flex;
     align-items: center;
     gap: 6px;
@@ -394,6 +409,7 @@
     .dh-embed-drawer { max-width: 100%; }
     .dh-embed-item-top { flex-wrap: wrap; }
     .dh-embed-item-btn { width: 100%; }
+    .dh-embed-list.dh-layout-cards { grid-template-columns: 1fr; }
   }
 
   @media (prefers-reduced-motion: reduce) {
@@ -475,15 +491,18 @@
 
     const customerId = backdrop.getAttribute('data-customer-id');
     const SETTINGS_KEY = 'dh_portal_settings_v1';
-    const STALE_AFTER_MS = 15000;
+    const SETTINGS_STALE_AFTER_MS = 0;
+    const DOWNLOADS_STALE_AFTER_MS = 15000;
     const RESET_AFTER_MS = 1800;
 
     let settingsLoaded = false;
     let inFlightFetch = null;
-    let lastFetchedAt = 0;
+    let lastSettingsFetchedAt = 0;
+    let lastDownloadsFetchedAt = 0;
     let hasRenderedList = false;
     let listEl = null;
     let currentItems = [];
+    let currentSettings = { libraryLayout: 'list', welcomeMessage: '' };
 
     // One context object per card, keyed by download token + asset id.
     // Cards are created once and then updated in place, so a background
@@ -503,7 +522,7 @@
       backdrop.classList.add('dh-open');
       document.documentElement.classList.add('dh-embed-lock');
       loadSettings();
-      if (customerId && Date.now() - lastFetchedAt > STALE_AFTER_MS) {
+      if (customerId && Date.now() - lastDownloadsFetchedAt > DOWNLOADS_STALE_AFTER_MS) {
         loadDownloads();
       }
       closeBtn.focus({ preventScroll: true });
@@ -581,21 +600,48 @@
 
     function applySettings(settings) {
       if (!settings) return;
+      currentSettings = Object.assign({}, currentSettings, settings);
       if (settings.portalHeaderText && titleEl) {
         titleEl.textContent = settings.portalHeaderText;
       }
       if (settings.loginPromptMessage && loginPromptEl) {
         loginPromptEl.textContent = settings.loginPromptMessage;
       }
+      if (settings.accentColor && /^#[0-9a-f]{6}$/i.test(settings.accentColor)) {
+        launcher.style.setProperty('--dh-accent', settings.accentColor);
+        backdrop.style.setProperty('--dh-accent', settings.accentColor);
+        backdrop.querySelectorAll('.dh-embed-item-btn').forEach(function (button) {
+          button.style.setProperty('--dh-accent', settings.accentColor);
+        });
+      }
+      updateListPresentation();
+      updateWelcomeMessage();
+    }
+
+    function updateListPresentation() {
+      if (!listEl) return;
+      listEl.className = 'dh-embed-list' + (currentSettings.libraryLayout === 'cards' ? ' dh-layout-cards' : '');
+    }
+
+    function updateWelcomeMessage() {
+      if (!listEl) return;
+      const previous = bodyEl.querySelector('.dh-embed-welcome');
+      if (previous) previous.remove();
+      if (!currentSettings.welcomeMessage) return;
+      const welcome = document.createElement('p');
+      welcome.className = 'dh-embed-welcome';
+      welcome.textContent = currentSettings.welcomeMessage;
+      bodyEl.insertBefore(welcome, listEl);
     }
 
     function loadSettings() {
-      if (settingsLoaded) return;
+      if (settingsLoaded && Date.now() - lastSettingsFetchedAt < SETTINGS_STALE_AFTER_MS) return;
       settingsLoaded = true;
       try {
-        const cached = sessionStorage.getItem(SETTINGS_KEY);
-        if (cached) {
-          applySettings(JSON.parse(cached));
+        const cached = JSON.parse(sessionStorage.getItem(SETTINGS_KEY) || 'null');
+        if (cached && cached.settings && Date.now() - cached.savedAt < SETTINGS_STALE_AFTER_MS) {
+          applySettings(cached.settings);
+          lastSettingsFetchedAt = cached.savedAt;
           return;
         }
       } catch (e) {
@@ -607,8 +653,9 @@
         .then(function (settings) {
           if (!settings) return;
           applySettings(settings);
+          lastSettingsFetchedAt = Date.now();
           try {
-            sessionStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+            sessionStorage.setItem(SETTINGS_KEY, JSON.stringify({ settings: settings, savedAt: lastSettingsFetchedAt }));
           } catch (e) {
             // ignore
           }
@@ -813,7 +860,7 @@
         ctx.busy = false;
         refreshCard(ctx);
         // Quietly sync with the server once the button is idle again.
-        lastFetchedAt = 0;
+        lastDownloadsFetchedAt = 0;
         if (!anyBusy()) loadDownloads();
       }, RESET_AFTER_MS);
     }
@@ -924,6 +971,8 @@
         hasRenderedList = true;
         cards.clear();
       }
+      updateListPresentation();
+      updateWelcomeMessage();
 
       const seen = new Set();
       items.forEach(function (entry) {
@@ -961,7 +1010,7 @@
           return r.json();
         })
         .then(function (data) {
-          lastFetchedAt = Date.now();
+          lastDownloadsFetchedAt = Date.now();
           const downloads = Array.isArray(data.downloads) ? data.downloads : [];
           const items = [];
 
@@ -986,6 +1035,9 @@
       return inFlightFetch;
     }
 
+    // Apply saved branding as soon as the storefront page loads, so the
+    // launcher and Download buttons are themed before the drawer is opened.
+    loadSettings();
     if (customerId) {
       loadDownloads();
     }
