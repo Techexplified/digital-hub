@@ -27,10 +27,9 @@ export const loader = async ({ request }) => {
 
   return {
     shop,
-    extensionId:
+    apiKey:
       // eslint-disable-next-line no-undef
-      process.env.SHOPIFY_DIGITAL_HUB_LIBRARY_ID ||
-      "5d1104e2-fb72-63a0-37cf-caa065f01c888b784e9a",
+      process.env.SHOPIFY_API_KEY || "f322dd014f48f47595db27afbb2c497f",
   };
 };
 
@@ -224,18 +223,54 @@ export default function Onboarding() {
   const navigate = useNavigate();
   const fetcher = useFetcher();
   const [searchParams] = useSearchParams();
-  const { shop, extensionId } = useLoaderData();
+  const { shop, apiKey } = useLoaderData();
   const [isLibraryOn, setIsLibraryOn] = useState(false);
+  const [isCheckingLibrary, setIsCheckingLibrary] = useState(true);
 
   const isSubmitting = fetcher.state !== "idle";
 
   const handleOpenThemeEditor = () => {
     const storeHandle = shop.replace(/\.myshopify\.com$/i, "");
-    const activateAppId = `${extensionId}/digital-library`;
-    const themeEditorUrl = `https://admin.shopify.com/store/${storeHandle}/themes/current/editor?context=apps&activateAppId=${encodeURIComponent(activateAppId)}`;
+    const activateAppId = `${apiKey}/digital-library`;
+    const themeEditorUrl = `https://admin.shopify.com/store/${storeHandle}/themes/current/editor?context=apps&activateAppId=${activateAppId}`;
     window.open(themeEditorUrl, "_blank", "noopener,noreferrer");
-    setIsLibraryOn(true);
   };
+
+  useEffect(() => {
+    let isMounted = true;
+
+    const checkLibraryActivation = async () => {
+      try {
+        const extensions = await shopify.app.extensions();
+        const isActive = extensions.some((extension) =>
+          extension.type === "theme_app_extension" &&
+          extension.activations?.some((activation) =>
+            activation.handle === "digital-library" &&
+            activation.status === "active" &&
+            activation.activations?.length > 0,
+          ),
+        );
+        if (isMounted) setIsLibraryOn(isActive);
+      } catch {
+        // Keep onboarding usable if this App Bridge capability is unavailable.
+      } finally {
+        if (isMounted) setIsCheckingLibrary(false);
+      }
+    };
+
+    checkLibraryActivation();
+    const refreshOnReturn = () => {
+      if (document.visibilityState === "visible") checkLibraryActivation();
+    };
+    document.addEventListener("visibilitychange", refreshOnReturn);
+    window.addEventListener("focus", checkLibraryActivation);
+
+    return () => {
+      isMounted = false;
+      document.removeEventListener("visibilitychange", refreshOnReturn);
+      window.removeEventListener("focus", checkLibraryActivation);
+    };
+  }, [shopify]);
 
   const completeOnboarding = (intent) => {
     fetcher.submit(
@@ -287,7 +322,7 @@ export default function Onboarding() {
                   }`}
                 >
                   <span className={styles.statusDot} />
-                  {isLibraryOn ? "On" : "Off"}
+                  {isCheckingLibrary ? "Checking" : isLibraryOn ? "On" : "Off"}
                 </span>
               </div>
 
@@ -303,25 +338,15 @@ export default function Onboarding() {
                     <ArrowRightIcon />
                   </button>
                 ) : (
-                  <>
-                    <button
-                      type="button"
-                      className={styles.primaryButton}
-                      onClick={handleOpenThemeEditor}
-                      disabled={isSubmitting}
-                    >
-                      <span>Open theme editor</span>
-                      <ArrowUpRightIcon />
-                    </button>
-                    <button
-                      type="button"
-                      className={styles.skipButton}
-                      onClick={() => completeOnboarding("skip")}
-                      disabled={isSubmitting}
-                    >
-                      Skip for now
-                    </button>
-                  </>
+                  <button
+                    type="button"
+                    className={styles.primaryButton}
+                    onClick={handleOpenThemeEditor}
+                    disabled={isSubmitting}
+                  >
+                    <span>Open theme editor</span>
+                    <ArrowUpRightIcon />
+                  </button>
                 )}
               </div>
             </div>

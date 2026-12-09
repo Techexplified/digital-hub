@@ -4,13 +4,11 @@ import { AppProvider } from "@shopify/shopify-app-react-router/react";
 import { authenticate } from "../shopify.server";
 import prisma from "../db.server";
 
-const onboardedShops = new Set();
-
 export const loader = async ({ request }) => {
   const { session, redirect } = await authenticate.admin(request);
   const url = new URL(request.url);
 
-  if (!url.pathname.startsWith("/app/onboarding") && !onboardedShops.has(session.shop)) {
+  if (!url.pathname.startsWith("/app/onboarding")) {
     const shopRecord = await prisma.shop.findUnique({
       where: { shop: session.shop },
       select: { onboardingCompleted: true },
@@ -19,8 +17,6 @@ export const loader = async ({ request }) => {
     if (!shopRecord || !shopRecord.onboardingCompleted) {
       throw redirect("/app/onboarding");
     }
-
-    onboardedShops.add(session.shop);
   }
 
   // eslint-disable-next-line no-undef
