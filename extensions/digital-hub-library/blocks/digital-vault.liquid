@@ -195,9 +195,11 @@
      On small screens the row becomes a horizontal swipe strip (see media query). */
   .digital-vault-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+    /* Keep single-product cards at the same readable width as a multi-card grid. */
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 360px), 430px));
     gap: 20px;
     align-items: stretch;
+    justify-content: start;
   }
 
   .digital-vault-grid[data-layout="list"] {
