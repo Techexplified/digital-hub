@@ -14,6 +14,7 @@ import { buildAppUrl, currentEmbeddedAction } from "../utils/embedded-navigation
 import styles from "../components/app.add-assets.module.css";
 
 const MAX_FILES = 20;
+const MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024;
 
 const formatStoreDefaultSummary = (maxDownloads, expiryDays) => {
   const dl = maxDownloads != null ? `${maxDownloads} downloads` : "Unlimited downloads";
@@ -297,18 +298,25 @@ export const action = async ({ request }) => {
         const meta = assetsMetadata[i];
         if (meta.kind === "file") {
           const uploadedFile = formData.get(`file-${i}`);
-          let fileData = null;
-          if (uploadedFile && typeof uploadedFile.arrayBuffer === "function") {
-            const arrayBuffer = await uploadedFile.arrayBuffer();
-            // eslint-disable-next-line no-undef
-            fileData = Buffer.from(arrayBuffer);
+          if (!uploadedFile || typeof uploadedFile.arrayBuffer !== "function") {
+            return { intent: "save_assets", success: false, error: `The file "${String(meta.name || "Untitled file")}" is missing. Please select it again.` };
+          }
+          if (uploadedFile.size >= MAX_FILE_SIZE_BYTES) {
+            return { intent: "save_assets", success: false, error: `Each file must be smaller than 10 MB. "${String(meta.name || uploadedFile.name || "File")}" is too large.` };
+          }
+
+          const arrayBuffer = await uploadedFile.arrayBuffer();
+          // eslint-disable-next-line no-undef
+          const fileData = Buffer.from(arrayBuffer);
+          if (fileData.length >= MAX_FILE_SIZE_BYTES) {
+            return { intent: "save_assets", success: false, error: `Each file must be smaller than 10 MB. "${String(meta.name || uploadedFile.name || "File")}" is too large.` };
           }
           preparedAssets.push({
             shop,
             type: "file",
-            name: String(meta.name || "Untitled file"),
-            fileName: String(meta.name || "Untitled file"),
-            size: Number(meta.size) || (fileData ? fileData.length : 0),
+            name: String(uploadedFile.name || meta.name || "Untitled file"),
+            fileName: String(uploadedFile.name || meta.name || "Untitled file"),
+            size: fileData.length,
             mimeType: meta.mimeType ? String(meta.mimeType) : null,
             fileData,
             accessMode,
@@ -510,6 +518,13 @@ export default function AddAssets() {
     const incoming = Array.from(fileList || []);
     if (incoming.length === 0) return;
 
+    const acceptedFiles = incoming.filter((file) => file.size < MAX_FILE_SIZE_BYTES);
+    const oversizedCount = incoming.length - acceptedFiles.length;
+    if (oversizedCount > 0) {
+      showToast(`${oversizedCount === 1 ? "A file is" : `${oversizedCount} files are`} too large. Each file must be smaller than 10 MB.`);
+    }
+    if (acceptedFiles.length === 0) return;
+
     setStagedAssets((prev) => {
       const existingFileCount = prev.filter((a) => a.kind === "file").length;
       const availableSlots = Math.max(0, MAX_FILES - existingFileCount);
@@ -518,7 +533,7 @@ export default function AddAssets() {
         return prev;
       }
 
-      const toAdd = incoming.slice(0, availableSlots).map((file) => ({
+      const toAdd = acceptedFiles.slice(0, availableSlots).map((file) => ({
         id: `${file.name}-${file.size}-${Date.now()}-${Math.random()}`,
         kind: "file",
         name: file.name,
@@ -527,7 +542,7 @@ export default function AddAssets() {
         fileObject: file,
       }));
 
-      if (incoming.length > availableSlots) {
+      if (acceptedFiles.length > availableSlots) {
         showToast(`Only added ${availableSlots} file(s) (limit ${MAX_FILES}).`);
       }
 
@@ -817,7 +832,7 @@ export default function AddAssets() {
                     </div>
                     <div>
                       <p className={styles.dropzoneTitle}>Drop files or browse</p>
-                      <p className={styles.dropzoneSubtitle}>Up to 20 files, 2 GB each</p>
+                      <p className={styles.dropzoneSubtitle}>Up to 20 files, less than 10 MB each</p>
                     </div>
                   </div>
                   <button
